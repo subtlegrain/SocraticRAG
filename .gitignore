@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets
+.env
+
+# Local data, vector DB, SQLite, model weights
+data/
+qdrant_storage/
+*.db
+*.sqlite
+models/
+
+# Debug logs
+.evidence/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
