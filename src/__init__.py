@@ -1,1 +1,0 @@
-"""SocraticRAG application package."""
