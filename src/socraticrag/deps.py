@@ -118,5 +118,6 @@ def register_error_handlers(app: FastAPI) -> None:
     Args:
         app: The app to configure.
     """
-    app.add_exception_handler(AppError, app_error_handler)
+    # Starlette types handlers as taking `Exception`; a subclass handler is safe here.
+    app.add_exception_handler(AppError, app_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(Exception, unhandled_error_handler)

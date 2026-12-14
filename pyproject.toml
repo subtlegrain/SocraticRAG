@@ -11,6 +11,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "httpx>=0.29.0",
+    "mypy>=2.4.1",
     "pytest>=9.2.0",
     "ruff>=0.17.7",
 ]
@@ -39,3 +40,10 @@ convention = "google"
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["D"]
 "__init__.py" = ["D104"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "src"
+packages = ["socraticrag"]
+plugins = ["pydantic.mypy"]
