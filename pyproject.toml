@@ -22,6 +22,7 @@ local = [
     "fastembed>=0.9.1",
 ]
 ui = [
+    "plotly>=7.2.0",
     "streamlit>=1.68.0",
 ]
 

@@ -19,7 +19,7 @@ jobs:
         with:
           enable-cache: true
       - name: Install
-        run: uv sync --locked
+        run: uv sync --locked --extra ui
       - name: Lint
         run: uv run ruff check . && uv run ruff format --check .
       - name: Type check

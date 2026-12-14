@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import operator
 import re
-from typing import Annotated, Any, Literal, TypedDict
+from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
@@ -32,6 +32,7 @@ from socraticrag.container import Container
 from socraticrag.db import Chunk
 from socraticrag.retrieval.answer import format_sources
 from socraticrag.retrieval.retriever import RetrievedChunk
+from socraticrag.tutor.visuals import Attachment, VisualBuilder
 
 logger = logging.getLogger(__name__)
 
@@ -44,11 +45,12 @@ Verdict = Literal["correct", "partial", "misconception", "stuck"]
 
 
 class Message(TypedDict):
-    """One chat turn."""
+    """One chat turn; tutor turns may carry visual attachments."""
 
     role: Literal["tutor", "student"]
     content: str
     kind: str
+    attachments: NotRequired[list[Attachment]]
 
 
 class TutorState(TypedDict, total=False):
@@ -211,8 +213,22 @@ def build_tutor_graph(
                 )
         return reply
 
-    def tutor(content: str, kind: str) -> list[Message]:
-        return [Message(role="tutor", content=content, kind=kind)]
+    visuals = VisualBuilder(c)
+
+    def tutor(
+        content: str, kind: str, attachments: list[Attachment] | None = None
+    ) -> list[Message]:
+        msg = Message(role="tutor", content=content, kind=kind)
+        if attachments:
+            msg["attachments"] = attachments
+        return [msg]
+
+    def media(state: TutorState) -> list[RetrievedChunk]:
+        return visuals.media_for(
+            state["paper_id"],
+            f"{state['concept']}: {state['question']}",
+            state.get("source_chunk_ids", []),
+        )
 
     # ---- nodes -------------------------------------------------------------
 
@@ -265,7 +281,9 @@ def build_tutor_graph(
             3: "Give the strongest hint: break the problem into one small step and ask it.",
         }[min(level, MAX_HINTS)]
         msg = say(state, f"The answer is incomplete. Acknowledge what is right. {rung}")
-        return {"hint_level": level, "messages": tutor(msg, f"hint_{level}")}
+        # From the second rung on, show the paper's own figure as a cue.
+        shown = visuals.figures(state["paper_id"], media(state)) if level >= 2 else []
+        return {"hint_level": level, "messages": tutor(msg, f"hint_{level}", shown)}
 
     def challenge(state: TutorState) -> dict[str, Any]:
         latest = (state.get("misconceptions") or ["a mistaken belief"])[-1]
@@ -283,7 +301,13 @@ def build_tutor_graph(
             "End by saying a check question follows.",
             guard=False,
         )
-        return {"messages": tutor(msg, "explanation")}
+        found = media(state)
+        shown = [
+            *visuals.figures(state["paper_id"], found),
+            *visuals.equations(found),
+            *visuals.diagram(context(state)),
+        ]
+        return {"messages": tutor(msg, "explanation", shown)}
 
     def mastery_check(state: TutorState) -> dict[str, Any]:
         msg = say(

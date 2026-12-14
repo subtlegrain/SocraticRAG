@@ -9,12 +9,14 @@ default http://localhost:8000).
 
 from __future__ import annotations
 
+import html
 import os
 import time
 from typing import Any
 
 import httpx
 import streamlit as st
+import streamlit.components.v1 as components
 
 API = os.environ.get("SOCRATICRAG_API", "http://localhost:8000")
 API_KEY = os.environ.get("SOCRATICRAG_API_KEY", "")
@@ -83,6 +85,44 @@ def questions_panel(paper_id: str) -> None:
                     st.session_state.session_id = session["id"]
 
 
+def fetch_image(path: str) -> bytes | None:
+    """Download an asset from the API."""
+    headers = {"X-API-Key": API_KEY} if API_KEY else {}
+    try:
+        response = httpx.get(f"{API}{path}", timeout=30, headers=headers)
+    except httpx.HTTPError:
+        return None
+    return response.content if response.status_code == 200 else None
+
+
+MERMAID_HTML = """
+<pre class="mermaid">{source}</pre>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({{ startOnLoad: true, securityLevel: "strict" }});
+</script>
+"""
+
+
+def render_attachments(attachments: list[dict[str, Any]]) -> None:
+    """Render figures, charts, KaTeX equations and Mermaid diagrams."""
+    for att in attachments:
+        kind = att.get("type")
+        if kind == "figure" and (data := fetch_image(att["image_url"])):
+            st.image(data, caption=f"{att.get('caption', '')} (p. {att.get('page')})")
+        elif kind == "chart":
+            st.plotly_chart(att["spec"], use_container_width=True)
+        elif kind == "equation":
+            if att.get("latex"):
+                st.latex(att["latex"])
+            for step in att.get("steps", []):
+                st.latex(step["latex"])
+                st.caption(step["explanation"])
+        elif kind == "mermaid":
+            source = html.escape(att["source"])
+            components.html(MERMAID_HTML.format(source=source), height=320, scrolling=True)
+
+
 def tutor_panel() -> None:
     """Chat with the tutor in the active session."""
     session_id = st.session_state.get("session_id")
@@ -94,6 +134,7 @@ def tutor_panel() -> None:
     for m in session["messages"]:
         with st.chat_message("assistant" if m["role"] == "tutor" else "user"):
             st.markdown(m["content"])
+            render_attachments(m.get("attachments", []))
     cols = st.columns(3)
     cols[0].metric("Phase", session["phase"])
     cols[1].metric("Hints used", session["hint_level"])
@@ -111,7 +152,13 @@ def ask_panel(paper_id: str) -> None:
         result = api("POST", f"/papers/{paper_id}/ask", json={"question": question})
         st.write(result["answer"])
         for c in result["citations"]:
-            st.caption(f"p. {c['page']} - {c['section'] or ''}: {c['snippet'][:160]}...")
+            st.caption(
+                f"[{c['kind']}] p. {c['page']} - {c['section'] or ''}: {c['snippet'][:160]}..."
+            )
+            if c.get("image_url") and (data := fetch_image(c["image_url"])):
+                st.image(data, width=420)
+            if c.get("latex"):
+                st.latex(c["latex"])
 
 
 def main() -> None:
@@ -129,4 +176,5 @@ def main() -> None:
         tutor_panel()
 
 
-main()
+if __name__ == "__main__":  # streamlit runs the script as __main__
+    main()
