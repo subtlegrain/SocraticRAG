@@ -48,6 +48,22 @@ def test_upload_then_ask_gives_cited_answer(client: TestClient) -> None:
     }
 
 
+def test_tutor_session_reaches_mastery_check(client: TestClient) -> None:
+    paper_id = upload_sample(client)
+    question = client.get(f"/papers/{paper_id}/questions").json()[0]
+
+    session = client.post("/tutor/sessions", json={"question_id": question["id"]}).json()
+    assert session["phase"] == "answer"
+    assert session["messages"][0]["role"] == "tutor"
+
+    url = f"/tutor/sessions/{session['id']}/messages"
+    state = client.post(url, json={"content": "Scaling keeps the softmax stable."}).json()
+    assert state["phase"] == "mastery", "a correct answer leads to a transfer question"
+    state = client.post(url, json={"content": "The gradients would vanish."}).json()
+    assert state["phase"] == "done"
+    assert [m["role"] for m in state["messages"]].count("student") == 2
+
+
 def test_papers_survive_restart(settings: Settings) -> None:
     with TestClient(create_app(settings)) as first:
         paper_id = upload_sample(first)

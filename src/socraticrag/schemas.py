@@ -90,3 +90,35 @@ class QuestionOutAPI(BaseModel):
     level: str
     text: str
     pages: list[int]
+
+
+class StartSessionRequest(BaseModel):
+    """Start tutoring one question."""
+
+    question_id: str
+
+
+class StudentMessage(BaseModel):
+    """A student's reply."""
+
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class MessageOut(BaseModel):
+    """One chat turn."""
+
+    role: str
+    content: str
+    kind: str
+
+
+class SessionOut(BaseModel):
+    """Tutor session state and transcript."""
+
+    id: str
+    question_id: str
+    phase: str
+    hint_level: int
+    mastered: bool
+    misconceptions: list[str]
+    messages: list[MessageOut]
