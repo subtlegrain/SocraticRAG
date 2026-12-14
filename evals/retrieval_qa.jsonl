@@ -13,3 +13,13 @@
 {"id": "q13", "paper": "sample.pdf", "question": "Which diagram shows how heads are combined before the final projection?", "expected_pages": [3]}
 {"id": "q14", "paper": "sample.pdf", "question": "What is the number of sequential operations for a recurrent layer according to the table?", "expected_pages": [4]}
 {"id": "q15", "paper": "sample.pdf", "question": "Show me the equation that defines attention with Q, K and V.", "expected_pages": [2]}
+{"id": "n01", "paper": "nepali_sample.pdf", "question": "पुनरावर्ती नेटवर्कलाई समानान्तर तालिम दिन किन गाह्रो हुन्छ?", "expected_pages": [1]}
+{"id": "n02", "paper": "nepali_sample.pdf", "question": "टाढाका शब्दहरूको सम्बन्ध सिक्न के समस्या हुन्छ?", "expected_pages": [1]}
+{"id": "n03", "paper": "nepali_sample.pdf", "question": "ट्रान्सफर्मरमा तालिम किन छिटो हुन्छ?", "expected_pages": [1]}
+{"id": "n04", "paper": "nepali_sample.pdf", "question": "क्वेरी र की भेक्टरको तुलनाबाट के निर्णय हुन्छ?", "expected_pages": [2]}
+{"id": "n05", "paper": "nepali_sample.pdf", "question": "अङ्कलाई वर्गमूलले भाग नगरे सफ्टम्याक्समा के हुन्छ?", "expected_pages": [2]}
+{"id": "n06", "paper": "nepali_sample.pdf", "question": "एकभन्दा बढी शीर्ष प्रयोग गर्दा के फाइदा हुन्छ?", "expected_pages": [2]}
+{"id": "n07", "paper": "nepali_sample.pdf", "question": "मोडेलले शब्दहरूको क्रम कसरी थाहा पाउँछ?", "expected_pages": [3]}
+{"id": "n08", "paper": "nepali_sample.pdf", "question": "साइन र कोसाइन फलन किन प्रयोग गरिन्छ?", "expected_pages": [3]}
+{"id": "n09", "paper": "nepali_sample.pdf", "question": "लामो कागजातमा सेल्फ-ध्यानको मुख्य बाधा के हो?", "expected_pages": [3]}
+{"id": "n10", "paper": "nepali_sample.pdf", "question": "ध्यानको लागत घटाउने उपायहरू के हुन्?", "expected_pages": [3]}

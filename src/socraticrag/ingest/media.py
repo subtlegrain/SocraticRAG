@@ -88,6 +88,8 @@ def _box(rect: pymupdf.Rect) -> tuple[float, float, float, float]:
 
 def _inside(block: TextBlock, rect: pymupdf.Rect, pad: float = 2.0) -> bool:
     b = pymupdf.Rect(block.bbox)
+    if b.is_empty:  # transcribed blocks have no position
+        return False
     return bool(
         pymupdf.Rect(rect.x0 - pad, rect.y0 - pad, rect.x1 + pad, rect.y1 + pad).contains(b)
     )
