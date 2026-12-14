@@ -136,6 +136,22 @@ class Question(Base):
     pages: Mapped[list[int]] = mapped_column(JSON, default=list)
 
 
+class TutorSession(Base):
+    """Index row for a tutoring session; the dialogue state lives in the checkpointer."""
+
+    __tablename__ = "tutor_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id", ondelete="CASCADE"), index=True)
+    question_id: Mapped[str] = mapped_column(ForeignKey("questions.id", ondelete="CASCADE"))
+    phase: Mapped[str] = mapped_column(String(16), default="start")
+    mastered: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
 class Database:
     """Owns the engine and hands out short-lived sessions."""
 

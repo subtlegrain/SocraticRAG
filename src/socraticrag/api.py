@@ -38,8 +38,12 @@ from socraticrag.schemas import (
     PaperOut,
     QuestionOutAPI,
     SearchHitOut,
+    SessionOut,
+    StartSessionRequest,
+    StudentMessage,
 )
 from socraticrag.tutor.questions import generate_study_material
+from socraticrag.tutor.service import SessionView, TutorService
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +57,19 @@ def get_container(request: Request) -> Container:
 
 
 ContainerDep = Annotated[Container, Depends(get_container)]
+
+
+def get_tutor(request: Request) -> TutorService:
+    """FastAPI dependency: the tutor session service."""
+    tutor: TutorService = request.app.state.tutor
+    return tutor
+
+
+TutorDep = Annotated[TutorService, Depends(get_tutor)]
+
+
+def _session_out(view: SessionView) -> SessionOut:
+    return SessionOut.model_validate(vars(view))
 
 
 def retriever_for(c: Container) -> Retriever:
@@ -107,9 +124,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.container = Container.build(cfg)
         if recovered := recover_interrupted(app.state.container):
             logger.warning("marked %d interrupted ingestions as failed", recovered)
+        app.state.tutor = TutorService(app.state.container)
         try:
             yield
         finally:
+            app.state.tutor.close()
             app.state.container.close()
 
     app = FastAPI(title="SocraticRAG", version="0.1.0", lifespan=lifespan)
@@ -269,6 +288,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise ConflictError("Question generation is already running")
         background.add_task(_run_question_generation, c, paper_id)
         return paper
+
+    @app.post(
+        "/tutor/sessions",
+        response_model=SessionOut,
+        status_code=status.HTTP_201_CREATED,
+        tags=["tutor"],
+    )
+    def start_session(tutor: TutorDep, body: StartSessionRequest) -> SessionOut:
+        """Start a Socratic session on one question.
+
+        Returns:
+            The session with the tutor's opening message.
+        """
+        return _session_out(tutor.start(body.question_id))
+
+    @app.post("/tutor/sessions/{session_id}/messages", response_model=SessionOut, tags=["tutor"])
+    def send_message(tutor: TutorDep, session_id: str, body: StudentMessage) -> SessionOut:
+        """Send the student's reply and get the tutor's response.
+
+        Returns:
+            Updated session state and transcript.
+        """
+        return _session_out(tutor.send(session_id, body.content))
+
+    @app.get("/tutor/sessions/{session_id}", response_model=SessionOut, tags=["tutor"])
+    def get_session(tutor: TutorDep, session_id: str) -> SessionOut:
+        """Read a session (works across server restarts).
+
+        Returns:
+            Session state and transcript.
+        """
+        return _session_out(tutor.get(session_id))
 
     @app.get("/papers/{paper_id}/search", response_model=list[SearchHitOut], tags=["rag"])
     def search(
