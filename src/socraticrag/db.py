@@ -11,8 +11,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
 
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import (
@@ -156,7 +159,7 @@ class Database:
     """Owns the engine and hands out short-lived sessions."""
 
     def __init__(self, url: str) -> None:
-        """Create the engine and all tables.
+        """Create the engine and bring the schema to the latest migration.
 
         Args:
             url: SQLAlchemy database URL, e.g. `sqlite:///data/app.db`.
@@ -164,7 +167,7 @@ class Database:
         self.engine: Engine = create_engine(url, connect_args={"check_same_thread": False})
         if url.startswith("sqlite"):
             event.listen(self.engine, "connect", _sqlite_pragmas)
-        Base.metadata.create_all(self.engine)
+        self.migrate()
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
 
     @contextmanager
@@ -177,9 +180,31 @@ class Database:
         with self._sessions() as session, session.begin():
             yield session
 
+    def migrate(self) -> None:
+        """Apply pending Alembic migrations (idempotent)."""
+        with self.engine.begin() as conn:
+            cfg = alembic_config(str(self.engine.url))
+            cfg.attributes["connection"] = conn
+            command.upgrade(cfg, "head")
+
     def dispose(self) -> None:
         """Close all pooled connections."""
         self.engine.dispose()
+
+
+def alembic_config(url: str) -> Config:
+    """Alembic config pointing at the packaged migrations.
+
+    Args:
+        url: Database URL.
+
+    Returns:
+        A programmatic Alembic config (no alembic.ini needed at runtime).
+    """
+    cfg = Config()
+    cfg.set_main_option("script_location", str(Path(__file__).with_name("migrations")))
+    cfg.set_main_option("sqlalchemy.url", url)
+    return cfg
 
 
 def _sqlite_pragmas(dbapi_conn: Any, _record: Any) -> None:
