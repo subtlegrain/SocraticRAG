@@ -4,6 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.20.1",
+    "defusedxml>=0.7.1",
     "fastapi>=0.168.0",
     "google-genai>=3.9.0",
     "httpx>=0.29.0",
@@ -38,6 +39,7 @@ dev = [
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.7",
+    "types-defusedxml>=0.7.0.20260504",
 ]
 
 [build-system]
@@ -83,7 +85,12 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 # PyMuPDF ships partial type hints; its constructors and methods are untyped.
-module = ["socraticrag.ingest.media", "socraticrag.ingest.pdf", "socraticrag.ingest.language"]
+module = [
+    "socraticrag.ingest.media",
+    "socraticrag.ingest.pdf",
+    "socraticrag.ingest.language",
+    "socraticrag.ingest.pages",
+]
 disallow_untyped_calls = false
 
 [tool.coverage.run]

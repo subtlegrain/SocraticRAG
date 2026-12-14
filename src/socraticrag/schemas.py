@@ -31,7 +31,16 @@ class PaperOut(BaseModel):
     error: str | None
     num_pages: int | None
     questions_status: str
+    source_url: str | None = None
+    authors: list[str] | None = None
+    abstract: str | None = None
     created_at: datetime
+
+
+class ImportRequest(BaseModel):
+    """A paper to fetch: arXiv id/URL or a direct https PDF link."""
+
+    reference: str = Field(min_length=4, max_length=2048, examples=["2106.09685"])
 
 
 class AskRequest(BaseModel):

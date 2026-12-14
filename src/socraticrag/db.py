@@ -66,6 +66,9 @@ class Paper(Base):
     error: Mapped[str | None] = mapped_column(Text, default=None)
     num_pages: Mapped[int | None] = mapped_column(Integer, default=None)
     questions_status: Mapped[str] = mapped_column(String(16), default=PaperStatus.PENDING)
+    source_url: Mapped[str | None] = mapped_column(String(2048), default=None)
+    authors: Mapped[list[str]] = mapped_column(JSON, default=list)
+    abstract: Mapped[str | None] = mapped_column(Text, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     chunks: Mapped[list[Chunk]] = relationship(

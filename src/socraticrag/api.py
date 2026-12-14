@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Query, Request, UploadFile, status
+from fastapi import Path as Path_
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
@@ -32,7 +33,9 @@ from socraticrag.deps import (
     get_settings,
     register_error_handlers,
 )
+from socraticrag.ingest.pages import render_page
 from socraticrag.ingest.pipeline import ingest_paper, recover_interrupted
+from socraticrag.ingest.sources import fetch_paper
 from socraticrag.observability import (
     INGEST_LATENCY,
     INGESTIONS,
@@ -49,6 +52,7 @@ from socraticrag.schemas import (
     CitationOut,
     ConceptOutAPI,
     HealthResponse,
+    ImportRequest,
     ModelUsageOut,
     PaperOut,
     QuestionOutAPI,
@@ -106,6 +110,50 @@ def _ready_paper(c: Container, paper_id: str) -> Paper:
     if paper.status != PaperStatus.READY:
         raise ConflictError(f"Paper is {paper.status}, not ready")
     return paper
+
+
+def _store_pdf(
+    c: Container,
+    data: bytes,
+    filename: str,
+    *,
+    title: str | None = None,
+    source_url: str | None = None,
+    authors: list[str] | None = None,
+    abstract: str | None = None,
+) -> tuple[Paper, bool]:
+    """Validate and save a PDF, deduplicating by content hash.
+
+    Returns:
+        The paper and whether it was newly created (ingestion must be started).
+
+    Raises:
+        UploadError: Not a PDF.
+    """
+    if not data.startswith(PDF_MAGIC):
+        raise UploadError("Only PDF files are accepted", status_code=415)
+    digest = hashlib.sha256(data).hexdigest()
+    with c.db.session() as session:
+        existing = session.scalars(
+            select(Paper).where(Paper.sha256 == digest, Paper.status != PaperStatus.FAILED)
+        ).first()
+        if existing is not None:
+            return existing, False
+        paper = Paper(
+            filename=filename[:255],
+            file_path="",
+            sha256=digest,
+            title=title,
+            source_url=source_url,
+            authors=authors or [],
+            abstract=abstract,
+        )
+        session.add(paper)
+        session.flush()
+        path = c.settings.uploads_dir / f"{paper.id}.pdf"
+        path.write_bytes(data)
+        paper.file_path = str(path)
+    return paper, True
 
 
 def _run_ingestion(c: Container, paper_id: str) -> None:
@@ -274,23 +322,60 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         data = file.file.read(limit + 1)
         if len(data) > limit:
             raise UploadError(f"File exceeds {c.settings.max_upload_mb} MB", status_code=413)
-        if not data.startswith(PDF_MAGIC):
-            raise UploadError("Only PDF files are accepted", status_code=415)
-        digest = hashlib.sha256(data).hexdigest()
-        with c.db.session() as session:
-            existing = session.scalars(
-                select(Paper).where(Paper.sha256 == digest, Paper.status != PaperStatus.FAILED)
-            ).first()
-            if existing is not None:
-                return existing
-            paper = Paper(filename=file.filename or "upload.pdf", file_path="", sha256=digest)
-            session.add(paper)
-            session.flush()
-            path = c.settings.uploads_dir / f"{paper.id}.pdf"
-            path.write_bytes(data)
-            paper.file_path = str(path)
-        background.add_task(_run_ingestion, c, paper.id)
+        paper, created = _store_pdf(c, data, file.filename or "upload.pdf")
+        if created:
+            background.add_task(_run_ingestion, c, paper.id)
         return paper
+
+    @app.post(
+        "/papers/import",
+        response_model=PaperOut,
+        status_code=status.HTTP_202_ACCEPTED,
+        tags=["papers"],
+    )
+    def import_paper(c: ContainerDep, background: BackgroundTasks, body: ImportRequest) -> Paper:
+        """Import from an arXiv id/URL or a direct https PDF link, then ingest.
+
+        Returns:
+            The paper row (status `pending` until ingestion finishes).
+        """
+        fetched = fetch_paper(body.reference, c.settings.max_upload_mb * 1024 * 1024)
+        paper, created = _store_pdf(
+            c,
+            fetched.data,
+            fetched.filename,
+            title=fetched.title,
+            source_url=fetched.source_url,
+            authors=fetched.authors,
+            abstract=fetched.abstract,
+        )
+        if created:
+            background.add_task(_run_ingestion, c, paper.id)
+        return paper
+
+    @app.get("/papers/{paper_id}/pages/{page}/image", tags=["papers"])
+    def page_image(
+        c: ContainerDep,
+        paper_id: str,
+        page: Annotated[int, Path_(ge=1)],
+        highlight: Annotated[str | None, Query(description="Chunk id to highlight")] = None,
+    ) -> Response:
+        """The original page as PNG, optionally with a cited chunk highlighted.
+
+        Returns:
+            PNG image.
+        """
+        with c.db.session() as session:
+            paper = session.get(Paper, paper_id)
+            chunk = session.get(Chunk, highlight) if highlight else None
+            pdf_path = paper.file_path if paper else ""
+            text = chunk.text if chunk is not None and chunk.paper_id == paper_id else None
+        if paper is None:
+            raise NotFoundError(f"Paper {paper_id} not found")
+        png = render_page(Path(pdf_path), page, highlight_text=text)
+        return Response(
+            png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"}
+        )
 
     @app.get("/papers", response_model=list[PaperOut], tags=["papers"])
     def list_papers(c: ContainerDep) -> list[Paper]:
