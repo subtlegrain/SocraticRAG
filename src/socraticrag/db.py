@@ -16,7 +16,7 @@ from typing import Any
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, create_engine, event
+from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import (
     DeclarativeBase,
@@ -67,7 +67,7 @@ class Paper(Base):
     num_pages: Mapped[int | None] = mapped_column(Integer, default=None)
     questions_status: Mapped[str] = mapped_column(String(16), default=PaperStatus.PENDING)
     source_url: Mapped[str | None] = mapped_column(String(2048), default=None)
-    authors: Mapped[list[str]] = mapped_column(JSON, default=list)
+    authors: Mapped[list[str]] = mapped_column(JSON, default=list, server_default=text("'[]'"))
     abstract: Mapped[str | None] = mapped_column(Text, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -193,6 +193,7 @@ class Database:
         self.engine: Engine = create_engine(url, connect_args={"check_same_thread": False})
         if url.startswith("sqlite"):
             event.listen(self.engine, "connect", _sqlite_pragmas)
+            event.listen(self.engine, "begin", _sqlite_begin)
         self.migrate()
         self._sessions = sessionmaker(self.engine, expire_on_commit=False)
 
@@ -234,11 +235,24 @@ def alembic_config(url: str) -> Config:
 
 
 def _sqlite_pragmas(dbapi_conn: Any, _record: Any) -> None:
-    """Enable WAL (concurrent readers during ingestion) and foreign keys."""
+    """Take over transaction control, enable WAL and foreign keys.
+
+    Python's sqlite3 driver commits DDL (CREATE/ALTER) immediately even inside
+    a transaction, so an interrupted migration left tables behind without
+    recording its version. Disabling the driver's own handling and emitting
+    BEGIN ourselves (see `_sqlite_begin`) makes DDL transactional: a migration
+    applies completely or not at all.
+    """
+    dbapi_conn.isolation_level = None
     cursor = dbapi_conn.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA foreign_keys=ON")
     cursor.close()
+
+
+def _sqlite_begin(conn: Any) -> None:
+    """Start every SQLAlchemy transaction with an explicit BEGIN."""
+    conn.exec_driver_sql("BEGIN")
 
 
 if __name__ == "__main__":
