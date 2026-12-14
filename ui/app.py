@@ -54,25 +54,64 @@ def usage_panel() -> None:
         st.caption(f"Resets in about {hours} h. Cached answers reused: {usage['cache_hits']}.")
 
 
+def wait_for_paper(paper: dict[str, Any]) -> None:
+    """Show progress until the paper is searchable, then select it."""
+    with st.sidebar.status("Reading the paper (text, figures, tables)...") as status:
+        while paper["status"] in {"pending", "processing"}:
+            time.sleep(1.5)
+            paper = api("GET", f"/papers/{paper['id']}")
+        if paper["status"] == "failed":
+            status.update(label=f"Could not read the paper: {paper['error']}", state="error")
+        else:
+            # The paper is searchable now; questions keep generating in the background.
+            status.update(
+                label="Paper ready. You can ask it questions; study questions follow shortly.",
+                state="complete",
+            )
+    st.session_state.paper_id = paper["id"]
+
+
+def page_viewer(paper_id: str, page: int, chunk_id: str | None = None) -> None:
+    """Expandable view of the original page, with the cited passage highlighted."""
+    with st.expander(f"View page {page}"):
+        query = f"?highlight={chunk_id}" if chunk_id else ""
+        if data := fetch_image(f"/papers/{paper_id}/pages/{page}/image{query}"):
+            st.image(data, use_container_width=True)
+
+
+def paper_header(paper: dict[str, Any]) -> None:
+    """Title, authors, source link and abstract."""
+    st.markdown(f"### {paper['title'] or paper['filename']}")
+    meta = ", ".join(paper.get("authors") or [])
+    if paper.get("source_url"):
+        meta = (
+            f"{meta} · [source]({paper['source_url']})"
+            if meta
+            else f"[source]({paper['source_url']})"
+        )
+    if meta:
+        st.caption(meta)
+    if paper.get("abstract"):
+        with st.expander("Abstract"):
+            st.write(paper["abstract"])
+
+
 def sidebar() -> str | None:
     """Upload and pick a paper; return the selected paper id."""
     st.sidebar.header("Papers")
     upload = st.sidebar.file_uploader("Upload a PDF", type=["pdf"])
     if upload is not None and st.sidebar.button("Ingest"):
         paper = api("POST", "/papers", files={"file": (upload.name, upload.getvalue())})
-        with st.sidebar.status("Reading the paper (text, figures, tables)...") as status:
-            while paper["status"] in {"pending", "processing"}:
-                time.sleep(1.5)
-                paper = api("GET", f"/papers/{paper['id']}")
-            if paper["status"] == "failed":
-                status.update(label=f"Could not read the paper: {paper['error']}", state="error")
-            else:
-                # The paper is searchable now; questions keep generating in the background.
-                status.update(
-                    label="Paper ready. You can ask it questions; study questions follow shortly.",
-                    state="complete",
-                )
-        st.session_state.paper_id = paper["id"]
+        wait_for_paper(paper)
+    with st.sidebar.form("import", clear_on_submit=True):
+        reference = st.text_input(
+            "Or import from arXiv / a PDF link",
+            placeholder="2106.09685 or https://arxiv.org/abs/... or https://.../paper.pdf",
+        )
+        if st.form_submit_button("Import") and reference.strip():
+            with st.spinner("Downloading..."):
+                paper = api("POST", "/papers/import", json={"reference": reference.strip()})
+            wait_for_paper(paper)
     usage_panel()
     papers = api("GET", "/papers")
     if not papers:
@@ -88,12 +127,14 @@ def sidebar() -> str | None:
 
 def questions_panel(paper_id: str) -> None:
     """List questions grouped by level; clicking one starts a tutor session."""
-    st.subheader("Questions")
     paper = api("GET", f"/papers/{paper_id}")
+    paper_header(paper)
+    st.subheader("Questions")
     if paper["status"] != "ready":
         st.caption(f"Paper status: {paper['status']}. {paper.get('error') or ''}")
         return
     questions = api("GET", f"/papers/{paper_id}/questions")
+    st.session_state.questions = questions
     if not questions:
         state = paper["questions_status"]
         if state in {"pending", "processing"}:
@@ -152,7 +193,7 @@ def render_attachments(attachments: list[dict[str, Any]]) -> None:
             components.html(MERMAID_HTML.format(source=source), height=320, scrolling=True)
 
 
-def tutor_panel() -> None:
+def tutor_panel(paper_id: str) -> None:
     """Chat with the tutor in the active session."""
     session_id = st.session_state.get("session_id")
     st.subheader("Tutor")
@@ -160,6 +201,13 @@ def tutor_panel() -> None:
         st.caption("Pick a question to start.")
         return
     session = api("GET", f"/tutor/sessions/{session_id}")
+    question = next(
+        (q for q in st.session_state.get("questions", []) if q["id"] == session["question_id"]),
+        None,
+    )
+    if question:
+        for page in question["pages"][:2]:
+            page_viewer(paper_id, page)
     for m in session["messages"]:
         with st.chat_message("assistant" if m["role"] == "tutor" else "user"):
             st.markdown(m["content"])
@@ -205,6 +253,7 @@ def ask_panel(paper_id: str) -> None:
                 st.image(data, width=420)
             if c.get("latex"):
                 st.latex(c["latex"])
+            page_viewer(paper_id, c["page"], c["chunk_id"])
 
 
 def main() -> None:
@@ -219,7 +268,7 @@ def main() -> None:
         questions_panel(paper_id)
         ask_panel(paper_id)
     with right:
-        tutor_panel()
+        tutor_panel(paper_id)
 
 
 if __name__ == "__main__":  # streamlit runs the script as __main__

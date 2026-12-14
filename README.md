@@ -99,17 +99,20 @@ OpenAPI docs are served at `/docs`.
 | Method | Path | Purpose |
 |---|---|---|
 | POST | `/papers` | Upload a PDF (202; ingestion and question generation run in the background) |
+| POST | `/papers/import` | Import by arXiv id/URL (title, authors, abstract from arXiv) or any direct https PDF link (SSRF-guarded) |
 | GET | `/papers`, `/papers/{id}` | List papers; poll status, language, page count |
 | DELETE | `/papers/{id}` | Remove paper, chunks, vectors and files |
 | POST | `/papers/{id}/ask` | Grounded answer with page, figure and equation citations |
 | GET | `/papers/{id}/search?q=&kinds=` | Raw hybrid retrieval (debug and evals) |
 | GET | `/papers/{id}/chunks/{chunk_id}/image` | Figure, table or equation crop |
+| GET | `/papers/{id}/pages/{n}/image?highlight=` | Original page as PNG, with a cited chunk highlighted |
 | GET | `/papers/{id}/concepts` | Concept map, prerequisites first |
 | GET | `/papers/{id}/questions?level=` | Questions, easiest level first (reference answers withheld) |
 | POST | `/papers/{id}/questions:regenerate` | Re-run question generation |
 | POST | `/tutor/sessions` | Start a tutoring session on a question |
 | POST | `/tutor/sessions/{id}/messages` | Send the student's reply |
 | GET | `/tutor/sessions/{id}` | Transcript, phase, hints used, misconceptions, mastery |
+| GET | `/usage` | Model calls used and left today, pauses, cache hits |
 | GET | `/health`, `/ready`, `/metrics` | Liveness, dependency readiness, Prometheus |
 
 ## Configuration
