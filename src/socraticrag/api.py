@@ -13,10 +13,11 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Query, Request, UploadFile, status
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 
 from socraticrag.container import Container
-from socraticrag.db import Concept, Paper, PaperStatus, Question, QuestionLevel
+from socraticrag.db import Chunk, Concept, Paper, PaperStatus, Question, QuestionLevel
 from socraticrag.deps import (
     AppError,
     ConflictError,
@@ -57,6 +58,10 @@ def get_container(request: Request) -> Container:
 
 
 ContainerDep = Annotated[Container, Depends(get_container)]
+
+
+def _image_url(paper_id: str, chunk_id: str) -> str:
+    return f"/papers/{paper_id}/chunks/{chunk_id}/image"
 
 
 def get_tutor(request: Request) -> TutorService:
@@ -237,7 +242,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return AskResponse(
             answer=result.answer,
             found=result.found,
-            citations=[CitationOut(**vars(cit)) for cit in result.citations],
+            citations=[
+                CitationOut(
+                    chunk_id=cit.chunk_id,
+                    kind=cit.kind,
+                    page=cit.page,
+                    section=cit.section,
+                    snippet=cit.snippet,
+                    latex=cit.latex,
+                    image_url=_image_url(paper_id, cit.chunk_id) if cit.has_image else None,
+                )
+                for cit in result.citations
+            ],
         )
 
     @app.get("/papers/{paper_id}/concepts", response_model=list[ConceptOutAPI], tags=["study"])
@@ -321,12 +337,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """
         return _session_out(tutor.get(session_id))
 
+    @app.get("/papers/{paper_id}/chunks/{chunk_id}/image", tags=["rag"])
+    def chunk_image(c: ContainerDep, paper_id: str, chunk_id: str) -> FileResponse:
+        """Rendered crop of a figure, table or equation.
+
+        Returns:
+            PNG image.
+        """
+        with c.db.session() as session:
+            chunk = session.get(Chunk, chunk_id)
+        name = chunk.extra.get("image") if chunk and chunk.paper_id == paper_id else None
+        if not name:
+            raise NotFoundError("No image for this chunk")
+        root = (c.settings.assets_dir / paper_id).resolve()
+        path = (root / str(name)).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise NotFoundError("Image file missing")
+        return FileResponse(path, media_type="image/png")
+
     @app.get("/papers/{paper_id}/search", response_model=list[SearchHitOut], tags=["rag"])
     def search(
         c: ContainerDep,
         paper_id: str,
         q: Annotated[str, Query(min_length=2, max_length=500)],
         k: Annotated[int, Query(ge=1, le=50)] = 5,
+        kinds: Annotated[list[str] | None, Query(description="Filter by chunk kind")] = None,
     ) -> list[SearchHitOut]:
         """Raw retrieval results, for debugging and evals.
 
@@ -342,8 +377,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 page=h.page_start,
                 score=h.score,
                 text=h.text,
+                image_url=_image_url(paper_id, h.id) if h.extra.get("image") else None,
             )
-            for h in retriever_for(c).retrieve(paper_id, q, k)
+            for h in retriever_for(c).retrieve(paper_id, q, k, kinds)
         ]
 
     return app

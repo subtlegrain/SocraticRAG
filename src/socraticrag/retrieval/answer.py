@@ -40,12 +40,18 @@ class Citation:
         page: First page of the chunk.
         section: Section heading.
         snippet: Start of the chunk text.
+        kind: Chunk kind.
+        has_image: Whether a rendered crop exists.
+        latex: LaTeX for equations.
     """
 
     chunk_id: str
     page: int
     section: str | None
     snippet: str
+    kind: str = "text"
+    has_image: bool = False
+    latex: str | None = None
 
 
 @dataclass(frozen=True)
@@ -101,6 +107,15 @@ def answer_question(
     out = llm.generate_structured(prompt, _AnswerOut, system=SYSTEM)
     used = sorted({n for n in out.sources if 1 <= n <= len(chunks)})
     citations = [
-        Citation(c.id, c.page_start, c.section, c.text[:200]) for c in (chunks[n - 1] for n in used)
+        Citation(
+            c.id,
+            c.page_start,
+            c.section,
+            c.text[:200],
+            c.kind,
+            bool(c.extra.get("image")),
+            str(c.extra["latex"]) if c.extra.get("latex") else None,
+        )
+        for c in (chunks[n - 1] for n in used)
     ]
     return GroundedAnswer(out.answer, out.found and bool(citations), citations)
