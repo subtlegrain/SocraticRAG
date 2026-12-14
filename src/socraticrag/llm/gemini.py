@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Any
+from typing import Any, cast
 
 from google import genai
 from google.genai import errors as genai_errors
@@ -160,7 +160,7 @@ class GeminiEmbedder(_GeminiBase):
     def _embed(self, texts: list[str], task_type: str) -> list[list[float]]:
         response = self.client.models.embed_content(
             model=self.model,
-            contents=texts,
+            contents=cast(Any, texts),  # SDK union type varies with optional deps
             config=types.EmbedContentConfig(task_type=task_type, output_dimensionality=self.dim),
         )
         vectors = [list(e.values or []) for e in response.embeddings or []]

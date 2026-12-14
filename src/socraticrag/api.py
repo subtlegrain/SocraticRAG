@@ -26,7 +26,7 @@ from socraticrag.deps import (
     get_settings,
     register_error_handlers,
 )
-from socraticrag.ingest.pipeline import ingest_paper
+from socraticrag.ingest.pipeline import ingest_paper, recover_interrupted
 from socraticrag.retrieval.answer import answer_question
 from socraticrag.retrieval.retriever import Retriever
 from socraticrag.schemas import (
@@ -89,6 +89,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.container = Container.build(cfg)
+        if recovered := recover_interrupted(app.state.container):
+            logger.warning("marked %d interrupted ingestions as failed", recovered)
         try:
             yield
         finally:

@@ -8,6 +8,8 @@ Runs embedded (local folder) by default, or against a Qdrant server via URL.
 from __future__ import annotations
 
 import re
+import threading
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -17,6 +19,9 @@ from qdrant_client.http.exceptions import UnexpectedResponse
 
 from socraticrag.deps import RetrievalError
 from socraticrag.retrieval import sparse
+
+# Errors Qdrant raises: server responses, plus local-mode storage errors.
+_QDRANT_ERRORS = (UnexpectedResponse, ValueError, RuntimeError, OSError)
 
 DENSE = "dense"
 SPARSE = "sparse"
@@ -83,35 +88,42 @@ class VectorStore:
         self.collection = collection
         self.dim = dim
         self._remote = bool(url)
+        # Embedded Qdrant is not thread-safe; FastAPI threadpool workers and
+        # background ingestion share this client, so serialise local access.
+        self._lock: AbstractContextManager[object] = (
+            nullcontext() if self._remote else threading.Lock()
+        )
         self._ensure_collection()
 
     def _ensure_collection(self) -> None:
         try:
-            if self.client.collection_exists(self.collection):
-                info = self.client.get_collection(self.collection)
-                vectors = info.config.params.vectors
-                size = vectors[DENSE].size if isinstance(vectors, dict) else None
-                if size != self.dim:
-                    raise RetrievalError(
-                        f"Collection {self.collection} has dim {size}, expected {self.dim}"
-                    )
-                return
-            self.client.create_collection(
-                self.collection,
-                vectors_config={
-                    DENSE: models.VectorParams(size=self.dim, distance=models.Distance.COSINE)
-                },
-                sparse_vectors_config={
-                    SPARSE: models.SparseVectorParams(modifier=models.Modifier.IDF)
-                },
-            )
-            if self._remote:  # payload indexes are a no-op in embedded mode
-                for field in ("paper_id", "kind"):
-                    self.client.create_payload_index(
-                        self.collection, field, models.PayloadSchemaType.KEYWORD
-                    )
-        except UnexpectedResponse as exc:
+            with self._lock:
+                self._create_or_check()
+        except _QDRANT_ERRORS as exc:
             raise RetrievalError("Qdrant collection setup failed") from exc
+
+    def _create_or_check(self) -> None:
+        if self.client.collection_exists(self.collection):
+            info = self.client.get_collection(self.collection)
+            vectors = info.config.params.vectors
+            size = vectors[DENSE].size if isinstance(vectors, dict) else None
+            if size != self.dim:
+                raise RetrievalError(
+                    f"Collection {self.collection} has dim {size}, expected {self.dim}"
+                )
+            return
+        self.client.create_collection(
+            self.collection,
+            vectors_config={
+                DENSE: models.VectorParams(size=self.dim, distance=models.Distance.COSINE)
+            },
+            sparse_vectors_config={SPARSE: models.SparseVectorParams(modifier=models.Modifier.IDF)},
+        )
+        if self._remote:  # payload indexes are a no-op in embedded mode
+            for field in ("paper_id", "kind"):
+                self.client.create_payload_index(
+                    self.collection, field, models.PayloadSchemaType.KEYWORD
+                )
 
     def upsert(self, chunks: list[IndexedChunk]) -> None:
         """Index chunks (idempotent on chunk id).
@@ -130,17 +142,26 @@ class VectorStore:
             for c in chunks
         ]
         try:
-            self.client.upsert(self.collection, points=points, wait=True)
-        except UnexpectedResponse as exc:
+            with self._lock:
+                self.client.upsert(self.collection, points=points, wait=True)
+        except _QDRANT_ERRORS as exc:
             raise RetrievalError("Qdrant upsert failed") from exc
 
     def delete_paper(self, paper_id: str) -> None:
-        """Remove every point of a paper."""
-        self.client.delete(
-            self.collection,
-            points_selector=models.FilterSelector(filter=_paper_filter(paper_id)),
-            wait=True,
-        )
+        """Remove every point of a paper.
+
+        Raises:
+            RetrievalError: Qdrant rejected the delete.
+        """
+        try:
+            with self._lock:
+                self.client.delete(
+                    self.collection,
+                    points_selector=models.FilterSelector(filter=_paper_filter(paper_id)),
+                    wait=True,
+                )
+        except _QDRANT_ERRORS as exc:
+            raise RetrievalError("Qdrant delete failed") from exc
 
     def search(
         self,
@@ -173,33 +194,44 @@ class VectorStore:
         """
         flt = _paper_filter(paper_id, kinds)
         try:
-            if mode == "dense":
-                response = self.client.query_points(
-                    self.collection, query=query_dense, using=DENSE, query_filter=flt, limit=limit
-                )
-            else:
-                depth = max(limit * 4, 20)
-                response = self.client.query_points(
-                    self.collection,
-                    prefetch=[
-                        models.Prefetch(query=query_dense, using=DENSE, filter=flt, limit=depth),
-                        models.Prefetch(
-                            query=sparse.query_vector(query_text),
-                            using=SPARSE,
-                            filter=flt,
-                            limit=depth,
-                        ),
-                    ],
-                    query=models.FusionQuery(fusion=models.Fusion.RRF),
-                    limit=limit,
-                )
-        except UnexpectedResponse as exc:
+            with self._lock:
+                response = self._query(flt, query_text, query_dense, limit, mode)
+        except _QDRANT_ERRORS as exc:
             raise RetrievalError("Qdrant search failed") from exc
         return [Hit(chunk_id=str(p.id), score=float(p.score)) for p in response.points]
 
+    def _query(
+        self,
+        flt: models.Filter,
+        query_text: str,
+        query_dense: list[float],
+        limit: int,
+        mode: Literal["hybrid", "dense"],
+    ) -> models.QueryResponse:
+        if mode == "dense":
+            return self.client.query_points(
+                self.collection, query=query_dense, using=DENSE, query_filter=flt, limit=limit
+            )
+        depth = max(limit * 4, 20)
+        return self.client.query_points(
+            self.collection,
+            prefetch=[
+                models.Prefetch(query=query_dense, using=DENSE, filter=flt, limit=depth),
+                models.Prefetch(
+                    query=sparse.query_vector(query_text),
+                    using=SPARSE,
+                    filter=flt,
+                    limit=depth,
+                ),
+            ],
+            query=models.FusionQuery(fusion=models.Fusion.RRF),
+            limit=limit,
+        )
+
     def close(self) -> None:
         """Release the client (and the local folder lock)."""
-        self.client.close()
+        with self._lock:
+            self.client.close()
 
 
 def _paper_filter(paper_id: str, kinds: list[str] | None = None) -> models.Filter:

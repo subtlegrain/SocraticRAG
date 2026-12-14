@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 
 from socraticrag.container import Container
 from socraticrag.db import Chunk, Paper, PaperStatus
@@ -44,6 +44,27 @@ def _set_status(c: Container, paper_id: str, status: PaperStatus, error: str | N
             raise NotFoundError(f"Paper {paper_id} not found")
         paper.status = status
         paper.error = error
+
+
+def recover_interrupted(c: Container) -> int:
+    """Mark papers left pending/processing by a previous process as failed.
+
+    Background ingestion does not survive a restart; without this, such papers
+    would stay stuck and block re-uploading the same file (dedupe by hash).
+
+    Args:
+        c: App services.
+
+    Returns:
+        Number of papers marked failed.
+    """
+    with c.db.session() as session:
+        result = session.execute(
+            update(Paper)
+            .where(Paper.status.in_([PaperStatus.PENDING, PaperStatus.PROCESSING]))
+            .values(status=PaperStatus.FAILED, error="Ingestion interrupted; upload again to retry")
+        )
+    return int(getattr(result, "rowcount", 0) or 0)
 
 
 def ingest_paper(c: Container, paper_id: str) -> None:
