@@ -120,16 +120,20 @@ def _ingest(c: Container, paper_id: str) -> None:
     media = MediaResult(items=[], consumed=set())
     if c.settings.extract_media:
         media = extract_media(
-            path, parsed.blocks, parsed.body_size, c.settings.assets_dir / paper_id
+            path,
+            parsed.blocks,
+            parsed.body_size,
+            c.settings.assets_dir / paper_id,
+            max_equations=c.settings.max_equations,
         )
-        describe(media.items, c.llm)
+        describe(media.items, c.llm, max_calls=c.settings.max_media_descriptions)
         parsed = replace(parsed, blocks=[b for b in parsed.blocks if b not in media.consumed])
     text_chunks = chunk_document(parsed, c.settings.chunk_max_chars)
     rows = [
         Chunk(
             paper_id=paper_id,
             ordinal=tc.ordinal,
-            kind="text",
+            kind=tc.kind,
             section=tc.section,
             page_start=tc.page_start,
             page_end=tc.page_end,
@@ -156,7 +160,9 @@ def _ingest(c: Container, paper_id: str) -> None:
         for i, item in enumerate(media.items)
     ]
     title = parsed.title
-    texts = [embedding_text(title, row) for row in rows]
+    # The bibliography is kept in SQLite but not embedded or searched.
+    indexable = [row for row in rows if row.kind != "references"]
+    texts = [embedding_text(title, row) for row in indexable]
     vectors = c.embedder.embed_documents(texts)
 
     c.store.delete_paper(paper_id)
@@ -178,7 +184,7 @@ def _ingest(c: Container, paper_id: str) -> None:
                 dense=vec,
                 payload={"kind": row.kind, "page": row.page_start, "section": row.section},
             )
-            for row, text, vec in zip(rows, texts, vectors, strict=True)
+            for row, text, vec in zip(indexable, texts, vectors, strict=True)
         ]
     )
     logger.info("ingested %s: %d chunks", paper_id, len(rows))

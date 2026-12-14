@@ -30,9 +30,11 @@ from socraticrag.llm.base import ImagePart, LLMClient
 logger = logging.getLogger(__name__)
 
 MediaKind = Literal["figure", "table", "equation"]
+# "Figure 3:", "Fig. 2.", "Table 1:", "Table I:", "TABLE IV", "Table S2." (label, then : . or end).
+_LABEL = r"\s*([A-Z]?\d+|[IVXLC]+)\s*([:.|]|$)"
 _CAPTION = {
-    "figure": re.compile(r"^(fig(ure)?\.?)\s*\d+", re.IGNORECASE),
-    "table": re.compile(r"^table\s*\d+", re.IGNORECASE),
+    "figure": re.compile(r"^(fig(ure)?\.?)" + _LABEL, re.IGNORECASE),
+    "table": re.compile(r"^(table|tab\.)" + _LABEL, re.IGNORECASE),
 }
 _MATH_FONT = re.compile(r"(cmmi|cmsy|cmex|math|symbol|stix|cour|mono)", re.IGNORECASE)
 _MATH_CHARS = set("=+-*/^_()[]{}<>|∑∏∫√∂∇≈≤≥±×·∞αβγδεθλμσφψω")
@@ -119,12 +121,15 @@ def is_equation(block: TextBlock, body_size: float) -> bool:
         Whether the block looks like a display equation.
     """
     text = block.text
-    if len(text) > 300 or len(text) < 3:
+    if len(text) > 250 or len(text) < 3 or len(text.split()) >= 30:
         return False
-    if _MATH_FONT.search(block.font) and ("=" in text or "∑" in text or "∫" in text):
+    prose_words = sum(1 for w in re.findall(r"[A-Za-z]+", text) if len(w) >= 4 and w.islower())
+    if prose_words >= 6:  # a sentence with some inline maths, not a display equation
+        return False
+    if _MATH_FONT.search(block.font) and any(op in text for op in "=∑∫≤≥≈∝"):
         return True
     symbols = sum(ch in _MATH_CHARS for ch in text)
-    return "=" in text and symbols / len(text) > 0.15 and len(text.split()) < 25
+    return "=" in text and symbols / len(text) > 0.15
 
 
 def _render(page: pymupdf.Page, rect: pymupdf.Rect, path: Path) -> str:
@@ -133,8 +138,15 @@ def _render(page: pymupdf.Page, rect: pymupdf.Rect, path: Path) -> str:
     return str(path)
 
 
+EQUATION_NUMBER = re.compile(r"\(\s*[A-Z]?\d+(\.\d+)?[a-z]?\s*\)$")
+
+
 def extract_media(
-    pdf_path: Path, blocks: list[TextBlock], body_size: float, out_dir: Path
+    pdf_path: Path,
+    blocks: list[TextBlock],
+    body_size: float,
+    out_dir: Path,
+    max_equations: int = 25,
 ) -> MediaResult:
     """Locate and crop figures, tables and equations.
 
@@ -143,6 +155,8 @@ def extract_media(
         blocks: Parsed text blocks (for captions, context and exclusion).
         body_size: Median body font size.
         out_dir: Folder for PNG crops (created if missing).
+        max_equations: Keep at most this many equation items (numbered ones first);
+            maths-heavy papers have hundreds, and every item may cost a model call.
 
     Returns:
         Items and the text blocks they consume.
@@ -157,7 +171,9 @@ def extract_media(
             page_blocks = [b for b in blocks if b.page == number]
             taken: list[pymupdf.Rect] = []
 
-            for table in page.find_tables().tables:
+            # find_tables is the slowest step; only run it where a table caption exists.
+            has_caption = any(_CAPTION["table"].match(b.text) for b in page_blocks)
+            for table in page.find_tables().tables if has_caption else []:
                 rect = pymupdf.Rect(table.bbox)
                 rows = [[(cell or "").strip() for cell in row] for row in table.extract()]
                 cap = _caption_for(rect, page_blocks, "table")
@@ -204,6 +220,13 @@ def extract_media(
                     page, rect + (-4, -4, 4, 4), out_dir / f"p{number}_eq{len(items)}.png"
                 )
                 items.append(item)
+    equations = [i for i in items if i.kind == "equation"]
+    if len(equations) > max_equations:
+        numbered = [e for e in equations if EQUATION_NUMBER.search(e.raw_text)]
+        keep = {
+            id(e) for e in (numbered + [e for e in equations if e not in numbered])[:max_equations]
+        }
+        items = [i for i in items if i.kind != "equation" or id(i) in keep]
     return MediaResult(items=items, consumed=consumed)
 
 
@@ -232,14 +255,27 @@ def _image(item: MediaItem) -> list[ImagePart]:
     return [ImagePart(Path(item.image_path).read_bytes())] if item.image_path else []
 
 
-def describe(items: list[MediaItem], llm: LLMClient) -> None:
+def _fallback(item: MediaItem) -> str:
+    return item.caption or item.raw_text[:300]
+
+
+def describe(items: list[MediaItem], llm: LLMClient, max_calls: int = 15) -> None:
     """Fill descriptions (and LaTeX) in place, degrading to captions on LLM failure.
+
+    At most `max_calls` model calls are made per paper (figures, then tables,
+    then equations); the rest keep their caption and extracted text.
 
     Args:
         items: Extracted media items.
         llm: Multimodal model.
+        max_calls: Budget of vision calls for this paper.
     """
+    order = {"figure": 0, "table": 1, "equation": 2}
+    budgeted = {id(i) for i in sorted(items, key=lambda i: order[i.kind])[:max_calls]}
     for item in items:
+        if id(item) not in budgeted:
+            item.description = _fallback(item)
+            continue
         try:
             if item.kind == "equation":
                 out = llm.generate_structured(

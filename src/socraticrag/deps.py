@@ -42,6 +42,8 @@ class Settings(BaseSettings):
         retrieval_top_k: Chunks returned to the answer and tutor prompts.
         retrieval_mode: `hybrid` (dense + BM25, RRF fused) or `dense` only.
         extract_media: Extract and describe figures, tables and equations.
+        max_equations: Equation items kept per paper (numbered first).
+        max_media_descriptions: Vision calls per paper; other media keep captions.
         ocr_fallback: Re-read garbled pages (bad Devanagari encoding) from page images.
         log_level: Root log level.
         log_json: Emit JSON log lines (production).
@@ -71,6 +73,8 @@ class Settings(BaseSettings):
     retrieval_top_k: int = Field(default=5, ge=1, le=50)
     retrieval_mode: Literal["hybrid", "dense"] = "hybrid"
     extract_media: bool = True
+    max_equations: int = Field(default=25, ge=0)
+    max_media_descriptions: int = Field(default=15, ge=0)
     ocr_fallback: bool = True
     log_level: str = "INFO"
     log_json: bool = False

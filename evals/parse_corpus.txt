@@ -1,0 +1,26 @@
+# arXiv ids for the parsing benchmark (PDFs are downloaded locally, never committed).
+# Mix of layouts: single column (ICLR/NeurIPS/JMLR), two column (ACL/CVPR/IEEE/RevTeX), long appendices, maths-heavy.
+1706.03762  cs.CL  NeurIPS single column
+1810.04805  cs.CL  ACL two column
+1512.03385  cs.CV  CVPR two column
+1412.6980   cs.LG  ICLR small-caps headings
+2106.09685  cs.CL  ICLR + long appendix
+1602.03837  gr-qc  PRL RevTeX two column
+1409.0473   cs.CL  ICLR
+1301.3781   cs.CL  workshop
+1406.2661   stat.ML NeurIPS
+1502.03167  cs.LG  ICML two column
+1312.6114   stat.ML ICLR maths
+2010.11929  cs.CV  ICLR long
+1505.04597  cs.CV  MICCAI LNCS
+2005.11401  cs.CL  NeurIPS long
+1703.06870  cs.CV  ICCV two column
+1609.02907  cs.LG  ICLR
+2203.02155  cs.CL  very long report
+1207.7235   hep-ex collaboration paper
+2612.18986  astro-ph recent
+2612.19000  quant-ph recent
+2612.18796  econ.EM recent, 56 pages
+2612.18984  math.AP recent, 115 pages
+2612.18190  q-bio.NC recent
+2612.19021  stat.ME recent
