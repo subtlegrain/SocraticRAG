@@ -7,12 +7,13 @@ protections, because the server fetches a URL chosen by a user:
 
 - https only, default port, no credentials in the URL
 - every hop's host must resolve only to public addresses (no loopback,
-  private, link-local, multicast or reserved ranges); redirects are followed
-  manually (max 3) so each hop is checked
-- streamed with a hard size cap and a timeout; the body must be a PDF
-
-Remaining risk: DNS rebinding between our check and the connection. Mitigate
-at the network layer (egress proxy / firewall) in production.
+  private, link-local, multicast or reserved ranges, including IPv4 addresses
+  embedded in NAT64 / IPv4-compatible IPv6); redirects are followed manually
+  (max 3) so each hop is checked
+- the connection goes to the exact address that was checked (DNS pinning:
+  the URL uses the IP, while Host and TLS SNI keep the real hostname so the
+  certificate is still verified against it), which closes DNS rebinding
+- streamed with a hard size cap and a total deadline; the body must be a PDF
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
+import time
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlsplit
 
@@ -31,6 +33,9 @@ from socraticrag.deps import UploadError
 USER_AGENT = "SocraticRAG/0.1 (study tool; +https://github.com/subtlegrain/SocraticRAG)"
 PDF_MAGIC = b"%PDF-"
 MAX_REDIRECTS = 3
+DOWNLOAD_DEADLINE_S = 60.0
+_EMBEDS_V4 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("::/96"))
+_SITE_LOCAL = ipaddress.ip_network("fec0::/10")
 TIMEOUT = httpx.Timeout(30.0, connect=10.0)
 
 _NEW_ID = r"\d{4}\.\d{4,5}(v\d+)?"
@@ -77,25 +82,53 @@ def parse_arxiv_id(reference: str) -> str | None:
     return match.group("id") if match else None
 
 
-def _public_host(host: str) -> None:
-    """Raise unless every address `host` resolves to is public."""
+def is_public_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True only for globally routable unicast addresses.
+
+    IPv6 forms that carry an IPv4 address (NAT64 `64:ff9b::/96`, deprecated
+    IPv4-compatible `::/96`) are judged by the embedded IPv4 address, because a
+    NAT64 gateway would forward them to it; deprecated site-local is rejected.
+    """
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return is_public_address(address.ipv4_mapped)
+        if any(address in net for net in _EMBEDS_V4):
+            return is_public_address(ipaddress.IPv4Address(int(address) & 0xFFFFFFFF))
+        if address in _SITE_LOCAL:
+            return False
+    return address.is_global and not address.is_multicast
+
+
+def _resolve_public(host: str) -> str:
+    """Resolve `host`; raise unless every address is public. Returns one address."""
     try:
         infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
     except socket.gaierror as exc:
         raise UploadError(f"Cannot resolve {host}") from exc
-    for info in infos:
-        address = ipaddress.ip_address(info[4][0])
-        if not address.is_global or address.is_multicast:
-            raise UploadError("Links to private or internal addresses are not allowed")
+    addresses = [ipaddress.ip_address(info[4][0]) for info in infos]
+    if not addresses or not all(is_public_address(a) for a in addresses):
+        raise UploadError("Links to private or internal addresses are not allowed")
+    return str(addresses[0])
 
 
-def _check_url(url: str) -> None:
-    parts = urlsplit(url)
+def _check_url(url: str) -> tuple[str, str]:
+    """Validate a URL and pin it to a checked address.
+
+    Returns:
+        (URL with the host replaced by the checked IP, original hostname).
+    """
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError as exc:
+        raise UploadError("Malformed link") from exc
     if parts.scheme != "https" or not parts.hostname:
         raise UploadError("Only https:// links are supported")
-    if parts.username or parts.password or parts.port not in (None, 443):
+    if parts.username or parts.password or port not in (None, 443):
         raise UploadError("Links with credentials or custom ports are not allowed")
-    _public_host(parts.hostname)
+    ip = _resolve_public(parts.hostname)
+    netloc = f"[{ip}]" if ":" in ip else ip
+    return parts._replace(netloc=netloc).geturl(), parts.hostname
 
 
 def download_pdf(url: str, max_bytes: int, client: httpx.Client | None = None) -> bytes:
@@ -114,10 +147,17 @@ def download_pdf(url: str, max_bytes: int, client: httpx.Client | None = None) -
     """
     own = client is None
     http = client or httpx.Client(timeout=TIMEOUT, headers={"User-Agent": USER_AGENT})
+    deadline = time.monotonic() + DOWNLOAD_DEADLINE_S
     try:
         for _ in range(MAX_REDIRECTS + 1):
-            _check_url(url)
-            with http.stream("GET", url, follow_redirects=False) as response:
+            pinned, host = _check_url(url)
+            with http.stream(
+                "GET",
+                pinned,
+                headers={"Host": host},
+                extensions={"sni_hostname": host},
+                follow_redirects=False,
+            ) as response:
                 if response.is_redirect:
                     url = urljoin(url, response.headers.get("location", ""))
                     continue
@@ -128,6 +168,8 @@ def download_pdf(url: str, max_bytes: int, client: httpx.Client | None = None) -
                     data.extend(part)
                     if len(data) > max_bytes:
                         raise UploadError("Linked file is too large", status_code=413)
+                    if time.monotonic() > deadline:  # per-read timeouts miss slow drip-feeds
+                        raise UploadError("Download took too long", status_code=408)
             if not bytes(data[:5]) == PDF_MAGIC:
                 raise UploadError("The link does not point to a PDF", status_code=415)
             return bytes(data)

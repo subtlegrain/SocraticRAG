@@ -55,7 +55,10 @@ def public_dns(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
 
 def _client(routes: dict[str, httpx.Response]) -> httpx.Client:
     def handler(request: httpx.Request) -> httpx.Response:
-        return routes.get(str(request.url).split("?")[0], httpx.Response(404))
+        # Downloads connect to the pinned IP; the Host header carries the real name.
+        host = request.headers.get("host", request.url.host)
+        key = f"{request.url.scheme}://{host}{request.url.path}"
+        return routes.get(key, httpx.Response(404))
 
     return httpx.Client(transport=httpx.MockTransport(handler))
 
@@ -158,3 +161,77 @@ def test_page_image_with_highlight(client: TestClient) -> None:
     assert plain.status_code == marked.status_code == 200
     assert plain.content.startswith(b"\x89PNG") and plain.content != marked.content
     assert client.get(f"/papers/{paper_id}/pages/99/image").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "64:ff9b::a9fe:a9fe",
+        "64:ff9b::7f00:1",
+        "::127.0.0.1",
+        "::ffff:10.0.0.1",
+        "fec0::1",
+        "fe80::1",
+    ],
+)
+def test_ipv6_forms_of_internal_addresses_are_rejected(address: str) -> None:
+    import ipaddress
+
+    from socraticrag.ingest.sources import is_public_address
+
+    assert not is_public_address(ipaddress.ip_address(address))
+    assert is_public_address(ipaddress.ip_address("64:ff9b::5db8:d70e"))  # NAT64 of a public IPv4
+
+
+def test_download_connects_to_checked_ip_with_real_host(public_dns: dict[str, str]) -> None:
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(
+            host=request.url.host,
+            header=request.headers["host"],
+            sni=request.extensions.get("sni_hostname"),
+        )
+        return httpx.Response(200, content=PDF)
+
+    download_pdf(
+        "https://example.org/a.pdf",
+        10_000_000,
+        httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    assert seen == {"host": "93.184.215.14", "header": "example.org", "sni": "example.org"}
+
+
+def test_slow_drip_download_hits_deadline(
+    public_dns: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = iter([0.0, *[10.0 * i for i in range(1, 100)]])
+    monkeypatch.setattr(sources.time, "monotonic", lambda: next(clock))
+
+    def drip() -> Any:
+        yield from (b"%PDF-" if i == 0 else b"0" for i in range(50))
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, content=drip()))
+    )
+    with pytest.raises(UploadError, match="too long"):
+        download_pdf("https://example.org/a.pdf", 10_000_000, client)
+
+
+def test_malformed_link_is_a_client_error() -> None:
+    with pytest.raises(UploadError, match="Malformed"):
+        download_pdf("https://example.org:99999/a.pdf", 1000, httpx.Client())
+
+
+def test_giant_page_renders_at_bounded_size(tmp_path: Any) -> None:
+    import pymupdf
+
+    from socraticrag.ingest.pages import render_page
+
+    doc = pymupdf.open()
+    doc.new_page(width=14400, height=14400)
+    path = tmp_path / "giant.pdf"
+    doc.save(path)
+    png = render_page(path, 1)
+    width = int.from_bytes(png[16:20], "big")
+    assert width <= 2000

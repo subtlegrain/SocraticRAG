@@ -16,6 +16,7 @@ import pymupdf
 from socraticrag.deps import NotFoundError, ParsingError
 
 ZOOM = 1.6
+MAX_PIXELS = 2000  # longest side of a rendered page
 HIGHLIGHT = (1.0, 0.85, 0.1)
 WINDOW_WORDS = 6
 
@@ -57,7 +58,9 @@ def render_page(pdf_path: Path, page_number: int, highlight_text: str | None = N
             hits = [quad for probe in _probes(highlight_text) for quad in page.search_for(probe)]
             for rect in hits:
                 page.draw_rect(rect, color=None, fill=HIGHLIGHT, fill_opacity=0.35, overlay=True)
-        pixmap = page.get_pixmap(matrix=pymupdf.Matrix(ZOOM, ZOOM))
+        # Cap the output size: a crafted PDF can declare a page of 200 x 200 inches.
+        zoom = min(ZOOM, MAX_PIXELS / max(page.rect.width, page.rect.height, 1.0))
+        pixmap = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom))
         png: bytes = pixmap.tobytes("png")
         return png
 
