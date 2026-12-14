@@ -196,4 +196,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except AppError as err:  # expected failures (quota, missing key): one clear line
+        raise SystemExit(f"error: {err.message}") from None
