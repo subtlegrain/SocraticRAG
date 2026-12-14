@@ -5,9 +5,13 @@ defined below, and the handlers turn them into JSON responses.
 """
 
 import logging
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
@@ -18,19 +22,67 @@ class Settings(BaseSettings):
 
     Keys default to empty so the app and tests start without them. Code that
     needs a key checks it at call time and raises `LLMError` if it is missing.
+    Model ids live here, not in code, so a model retirement is a config change.
 
     Attributes:
         gemini_api_key: Gemini API key (embeddings, vision, answers).
-        groq_api_key: Optional Groq API key (fallback, Phase 3).
+        groq_api_key: Optional Groq API key (fallback LLM).
+        llm_provider: Which chat model backs generation; `fake` is offline and deterministic.
+        embedding_provider: Which embedder backs retrieval; `hash` is offline and deterministic.
+        gemini_model: Gemini model id for text generation.
+        gemini_vision_model: Gemini model id for figure descriptions and page transcription.
+        gemini_embedding_model: Gemini embedding model id.
+        groq_model: Groq model id used by the fallback.
+        fastembed_model: Local ONNX embedding model id (`fastembed` provider).
+        embedding_dim: Size of dense vectors stored in Qdrant.
+        data_dir: Root folder for uploads, SQLite and the local Qdrant store.
+        qdrant_url: Qdrant server URL; empty means embedded local mode under `data_dir`.
+        max_upload_mb: Largest accepted PDF.
+        chunk_max_chars: Target upper bound for one chunk's text.
+        retrieval_top_k: Chunks returned to the answer and tutor prompts.
+        retrieval_mode: `hybrid` (dense + BM25, RRF fused) or `dense` only.
+        log_level: Root log level.
     """
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    gemini_api_key: str = ""
-    groq_api_key: str = ""
+    gemini_api_key: SecretStr = SecretStr("")
+    groq_api_key: SecretStr = SecretStr("")
+    llm_provider: Literal["gemini", "fake"] = "gemini"
+    embedding_provider: Literal["gemini", "fastembed", "hash"] = "gemini"
+    gemini_model: str = "gemini-flash-latest"
+    gemini_vision_model: str = "gemini-flash-latest"
+    gemini_embedding_model: str = "gemini-embedding-001"
+    groq_model: str = "llama-3.3-70b-versatile"
+    fastembed_model: str = "BAAI/bge-small-en-v1.5"
+    embedding_dim: int = Field(default=768, gt=0)
+    data_dir: Path = Path("data")
+    qdrant_url: str = ""
+    max_upload_mb: int = Field(default=25, gt=0)
+    chunk_max_chars: int = Field(default=1200, ge=200)
+    retrieval_top_k: int = Field(default=5, ge=1, le=50)
+    retrieval_mode: Literal["hybrid", "dense"] = "hybrid"
+    log_level: str = "INFO"
+
+    @property
+    def database_url(self) -> str:
+        """SQLite URL inside `data_dir`."""
+        return f"sqlite:///{self.data_dir / 'socraticrag.db'}"
+
+    @property
+    def uploads_dir(self) -> Path:
+        """Folder holding uploaded PDFs."""
+        return self.data_dir / "papers"
 
 
-settings = Settings()
+@lru_cache
+def get_settings() -> Settings:
+    """Return the process-wide settings, read once.
+
+    Returns:
+        The cached `Settings` instance.
+    """
+    return Settings()
 
 
 class AppError(Exception):
@@ -54,6 +106,24 @@ class AppError(Exception):
         self.message = message
         if status_code is not None:
             self.status_code = status_code
+
+
+class NotFoundError(AppError):
+    """A requested resource does not exist."""
+
+    status_code = 404
+
+
+class UploadError(AppError):
+    """The upload was rejected (wrong type, empty or too large)."""
+
+    status_code = 400
+
+
+class ConflictError(AppError):
+    """The resource is not in a state that allows this action (e.g. still processing)."""
+
+    status_code = 409
 
 
 class ParsingError(AppError):

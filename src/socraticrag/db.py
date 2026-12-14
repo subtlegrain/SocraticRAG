@@ -1,0 +1,137 @@
+"""SQLite persistence: papers and chunk metadata.
+
+SQLite is the source of truth for everything except vectors. Qdrant point ids
+equal chunk ids, so a search hit joins back to its text, page and section here.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
+
+from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, create_engine, event
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import (
+    DeclarativeBase,
+    Mapped,
+    Session,
+    mapped_column,
+    relationship,
+    sessionmaker,
+)
+
+
+def new_id() -> str:
+    """Return a new random id (UUID4 string, also valid as a Qdrant point id)."""
+    return str(uuid.uuid4())
+
+
+def utcnow() -> datetime:
+    """Return the current time, timezone-aware UTC."""
+    return datetime.now(UTC)
+
+
+class PaperStatus(StrEnum):
+    """Lifecycle of an uploaded paper."""
+
+    PENDING = "pending"
+    PROCESSING = "processing"
+    READY = "ready"
+    FAILED = "failed"
+
+
+class Base(DeclarativeBase):
+    """Declarative base for all tables."""
+
+
+class Paper(Base):
+    """An uploaded PDF and its ingestion state."""
+
+    __tablename__ = "papers"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    filename: Mapped[str] = mapped_column(String(255))
+    title: Mapped[str | None] = mapped_column(String(500), default=None)
+    language: Mapped[str | None] = mapped_column(String(16), default=None)
+    file_path: Mapped[str] = mapped_column(String(1024))
+    sha256: Mapped[str] = mapped_column(String(64), index=True)
+    status: Mapped[str] = mapped_column(String(16), default=PaperStatus.PENDING)
+    error: Mapped[str | None] = mapped_column(Text, default=None)
+    num_pages: Mapped[int | None] = mapped_column(Integer, default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    chunks: Mapped[list[Chunk]] = relationship(
+        back_populates="paper", cascade="all, delete-orphan", order_by="Chunk.ordinal"
+    )
+
+
+class Chunk(Base):
+    """One retrievable unit of a paper: a text passage, figure, table or equation."""
+
+    __tablename__ = "chunks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id", ondelete="CASCADE"), index=True)
+    ordinal: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(16), default="text")
+    section: Mapped[str | None] = mapped_column(String(500), default=None)
+    page_start: Mapped[int] = mapped_column(Integer)
+    page_end: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    extra: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+    paper: Mapped[Paper] = relationship(back_populates="chunks")
+
+
+class Database:
+    """Owns the engine and hands out short-lived sessions."""
+
+    def __init__(self, url: str) -> None:
+        """Create the engine and all tables.
+
+        Args:
+            url: SQLAlchemy database URL, e.g. `sqlite:///data/app.db`.
+        """
+        self.engine: Engine = create_engine(url, connect_args={"check_same_thread": False})
+        if url.startswith("sqlite"):
+            event.listen(self.engine, "connect", _sqlite_pragmas)
+        Base.metadata.create_all(self.engine)
+        self._sessions = sessionmaker(self.engine, expire_on_commit=False)
+
+    @contextmanager
+    def session(self) -> Iterator[Session]:
+        """Yield a session that commits on success and rolls back on error.
+
+        Yields:
+            An open SQLAlchemy session.
+        """
+        with self._sessions() as session, session.begin():
+            yield session
+
+    def dispose(self) -> None:
+        """Close all pooled connections."""
+        self.engine.dispose()
+
+
+def _sqlite_pragmas(dbapi_conn: Any, _record: Any) -> None:
+    """Enable WAL (concurrent readers during ingestion) and foreign keys."""
+    cursor = dbapi_conn.cursor()
+    cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
+
+if __name__ == "__main__":
+    db = Database("sqlite:///:memory:")
+    with db.session() as s:
+        paper = Paper(filename="x.pdf", file_path="/tmp/x.pdf", sha256="0" * 64)
+        paper.chunks.append(Chunk(ordinal=0, page_start=1, page_end=1, text="hello"))
+        s.add(paper)
+    with db.session() as s:
+        loaded = s.get(Paper, paper.id)
+        assert loaded is not None and loaded.chunks[0].text == "hello"
+    print("db ok:", paper.id, paper.status)
