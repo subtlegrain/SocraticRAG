@@ -9,6 +9,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -24,5 +27,35 @@ jobs:
         run: uv run ruff check . && uv run ruff format --check .
       - name: Type check
         run: uv run mypy
-      - name: Tests
-        run: uv run pytest -q
+      - name: Tests with coverage
+        run: uv run pytest -q --cov --cov-report=term --cov-fail-under=85
+      - name: Dependency audit
+        run: |
+          uv export --no-hashes --no-dev --all-extras --format requirements-txt --no-emit-project -q > requirements.txt
+          uvx pip-audit --disable-pip --no-deps -r requirements.txt
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: socraticrag:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test container
+        run: |
+          docker run -d --name api -p 8000:8000 \
+            -e LLM_PROVIDER=fake -e EMBEDDING_PROVIDER=hash socraticrag:ci
+          for i in $(seq 1 30); do curl -fs localhost:8000/health && break; sleep 1; done
+          curl -fs localhost:8000/ready
+          curl -fs -F file=@tests/fixtures/sample.pdf localhost:8000/papers
+          test "$(docker inspect -f '{{.Config.User}}' socraticrag:ci)" = "app"
+      - name: Container logs
+        if: always()
+        run: docker logs api || true
