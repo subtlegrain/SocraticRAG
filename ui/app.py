@@ -44,16 +44,18 @@ def sidebar() -> str | None:
     upload = st.sidebar.file_uploader("Upload a PDF", type=["pdf"])
     if upload is not None and st.sidebar.button("Ingest"):
         paper = api("POST", "/papers", files={"file": (upload.name, upload.getvalue())})
-        with st.sidebar.status("Parsing, indexing and writing questions...") as status:
-            while paper["status"] in {"pending", "processing"} or paper["questions_status"] in {
-                "pending",
-                "processing",
-            }:
+        with st.sidebar.status("Reading the paper (text, figures, tables)...") as status:
+            while paper["status"] in {"pending", "processing"}:
                 time.sleep(1.5)
                 paper = api("GET", f"/papers/{paper['id']}")
-                if paper["status"] == "failed":
-                    break
-            status.update(label=f"Paper {paper['status']}", state="complete")
+            if paper["status"] == "failed":
+                status.update(label=f"Could not read the paper: {paper['error']}", state="error")
+            else:
+                # The paper is searchable now; questions keep generating in the background.
+                status.update(
+                    label="Paper ready. You can ask it questions; study questions follow shortly.",
+                    state="complete",
+                )
         st.session_state.paper_id = paper["id"]
     papers = api("GET", "/papers")
     if not papers:
@@ -70,9 +72,19 @@ def sidebar() -> str | None:
 def questions_panel(paper_id: str) -> None:
     """List questions grouped by level; clicking one starts a tutor session."""
     st.subheader("Questions")
+    paper = api("GET", f"/papers/{paper_id}")
+    if paper["status"] != "ready":
+        st.caption(f"Paper status: {paper['status']}. {paper.get('error') or ''}")
+        return
     questions = api("GET", f"/papers/{paper_id}/questions")
     if not questions:
-        st.caption("Questions are being generated (or generation failed).")
+        state = paper["questions_status"]
+        if state in {"pending", "processing"}:
+            st.info("Writing study questions... this usually takes under a minute.")
+            if st.button("Refresh"):
+                st.rerun()
+        else:
+            st.warning("Question generation failed (often the daily model quota). Try later.")
     for level in LEVELS:
         group = [q for q in questions if q["level"] == level]
         if not group:
@@ -139,8 +151,25 @@ def tutor_panel() -> None:
     cols[0].metric("Phase", session["phase"])
     cols[1].metric("Hints used", session["hint_level"])
     cols[2].metric("Mastered", "yes" if session["mastered"] else "no")
-    if session["phase"] != "done" and (text := st.chat_input("Your answer")):
-        api("POST", f"/tutor/sessions/{session_id}/messages", json={"content": text})
+    if session["phase"] == "done":
+        st.success("Session complete. Pick another question to keep going.")
+        return
+    st.caption(
+        "Answer in your own words. The tutor checks what you got right and guides you with "
+        "hints instead of giving the answer away. Stuck? Ask for a hint; after a hint, "
+        "'I'm stuck' gets you a full explanation."
+    )
+    left, right = st.columns(2)
+    reply = None
+    if left.button("Give me a hint", use_container_width=True):
+        reply = "I'm not sure. Can I have a hint?"
+    if right.button("I'm stuck", use_container_width=True):
+        reply = "I don't know."
+    if text := st.chat_input("Your answer"):
+        reply = text
+    if reply:
+        with st.spinner("The tutor is reading your answer..."):
+            api("POST", f"/tutor/sessions/{session_id}/messages", json={"content": reply})
         st.rerun()
 
 
