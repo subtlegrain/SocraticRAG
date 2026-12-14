@@ -1821,6 +1821,19 @@ wheels = [
 ]
 
 [[package]]
+name = "plotly"
+version = "7.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "narwhals" },
+    { name = "packaging" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/40/23/ed969530891a2fd44991f9d4c733ff349d87903b11d75366f1dee607f3ef/plotly-7.2.0.tar.gz", hash = "sha256:0c8299da0556ba9bf18d157f23982d189b627492a6c3cafba9d010b1b6ccb746", size = 6699266, upload-time = "2026-11-24T21:33:02.618Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f8/43/86c04582164c54476d4dae5c053af82ba70b975f5babbf183ae6e51159b9/plotly-7.2.0-py3-none-any.whl", hash = "sha256:51ed86a5e71b0abfe4df9679a1da0564f9e7e93d5dc7cb35d433256b2cfce854", size = 9702562, upload-time = "2026-11-24T21:33:00.154Z" },
+]
+
+[[package]]
 name = "pluggy"
 version = "1.7.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2541,6 +2554,7 @@ local = [
     { name = "fastembed" },
 ]
 ui = [
+    { name = "plotly" },
     { name = "streamlit" },
 ]
 
@@ -2560,6 +2574,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "langgraph", specifier = ">=1.3.3" },
     { name = "langgraph-checkpoint-sqlite", specifier = ">=3.2.0" },
+    { name = "plotly", marker = "extra == 'ui'", specifier = ">=7.2.0" },
     { name = "pydantic-settings", specifier = ">=2.16.4" },
     { name = "pymupdf", specifier = ">=2.2" },
     { name = "python-multipart", specifier = ">=0.0.34" },
