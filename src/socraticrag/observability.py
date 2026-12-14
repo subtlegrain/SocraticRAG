@@ -46,6 +46,13 @@ LLM_LATENCY = Histogram(
     ["provider", "operation"],
     buckets=(0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 60),
 )
+LLM_TOKENS = Counter("socraticrag_llm_tokens_total", "Model tokens", ["model", "kind"])
+LLM_CACHE = Counter("socraticrag_llm_cache_total", "Model response cache lookups", ["result"])
+LLM_BLOCKED = Counter(
+    "socraticrag_llm_blocked_total",
+    "Calls refused before reaching the provider",
+    ["model", "reason"],
+)
 INGESTIONS = Counter("socraticrag_ingestions_total", "Paper ingestions", ["outcome"])
 INGEST_LATENCY = Histogram(
     "socraticrag_ingestion_duration_seconds",

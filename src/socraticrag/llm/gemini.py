@@ -22,8 +22,9 @@ from tenacity import (
     wait_exponential_jitter,
 )
 
-from socraticrag.deps import LLMError
+from socraticrag.deps import LLMError, QuotaExceededError
 from socraticrag.llm.base import ImagePart, T
+from socraticrag.observability import LLM_TOKENS
 
 logger = logging.getLogger(__name__)
 
@@ -69,13 +70,28 @@ def _humanise(seconds: float) -> str:
     return f"about {round(minutes / 60)} hours"
 
 
-def _api_error(exc: genai_errors.APIError, what: str) -> LLMError:
+def _api_error(exc: genai_errors.APIError, what: str, model: str) -> LLMError:
     """Map an SDK error to `LLMError` with an actionable message."""
     if _quota_exhausted(exc):
         delay = _retry_delay(exc)
         when = f"; try again in {_humanise(delay)}" if delay else ""
-        return LLMError(f"Gemini quota exhausted (plan limit reached{when})", status_code=429)
+        return QuotaExceededError(
+            f"Gemini quota exhausted for {model} (plan limit reached{when})", model, delay
+        )
     return LLMError(f"Gemini {what} failed ({exc.code})")
+
+
+def _record_tokens(model: str, response: Any) -> None:
+    usage = getattr(response, "usage_metadata", None)
+    if usage is None:
+        return
+    for kind, value in (
+        ("input", usage.prompt_token_count),
+        ("output", usage.candidates_token_count),
+        ("thinking", usage.thoughts_token_count),
+    ):
+        if value:
+            LLM_TOKENS.labels(model, kind).inc(value)
 
 
 _retry = retry(
@@ -153,9 +169,11 @@ class GeminiClient(_GeminiBase):
 
     @_retry
     def _call(self, contents: list[Any], config: types.GenerateContentConfig) -> Any:
-        return self.client.models.generate_content(
+        response = self.client.models.generate_content(
             model=self.model, contents=contents, config=config
         )
+        _record_tokens(self.model, response)
+        return response
 
     def generate(
         self, prompt: str, *, system: str | None = None, images: list[ImagePart] | None = None
@@ -169,7 +187,7 @@ class GeminiClient(_GeminiBase):
         try:
             response = self._call(_contents(prompt, images), config)
         except genai_errors.APIError as exc:
-            raise _api_error(exc, "request") from exc
+            raise _api_error(exc, "request", self.model) from exc
         if not response.text:
             raise LLMError("Gemini returned an empty response")
         return str(response.text)
@@ -191,7 +209,7 @@ class GeminiClient(_GeminiBase):
         try:
             response = self._call(_contents(prompt, images), config)
         except genai_errors.APIError as exc:
-            raise _api_error(exc, "request") from exc
+            raise _api_error(exc, "request", self.model) from exc
         if isinstance(response.parsed, schema):
             return response.parsed
         try:
@@ -237,7 +255,7 @@ class GeminiEmbedder(_GeminiBase):
                 for vec in self._embed(texts[start : start + EMBED_BATCH], task_type)
             ]
         except genai_errors.APIError as exc:
-            raise _api_error(exc, "embedding") from exc
+            raise _api_error(exc, "embedding", self.model) from exc
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         """Embed passages with `RETRIEVAL_DOCUMENT`."""

@@ -12,6 +12,7 @@ from socraticrag.db import Database
 from socraticrag.deps import Settings
 from socraticrag.llm.base import Embedder, LLMClient
 from socraticrag.llm.factory import build_embedder, build_llm
+from socraticrag.llm.guard import ResponseCache, UsageGuards, UsageLedger
 from socraticrag.observability import InstrumentedEmbedder, InstrumentedLLM
 from socraticrag.retrieval.store import VectorStore, collection_name
 
@@ -27,6 +28,7 @@ class Container:
         llm: Chat model for live tutoring and answers.
         embedder: Dense embedder.
         fast_llm: Faster, cheaper model for background work (descriptions, questions, checks).
+        guards: Daily budget, circuit breaker and response cache for model calls.
     """
 
     settings: Settings
@@ -35,6 +37,7 @@ class Container:
     llm: LLMClient
     embedder: Embedder
     fast_llm: LLMClient
+    guards: UsageGuards
 
     @classmethod
     def build(cls, settings: Settings) -> Container:
@@ -55,14 +58,22 @@ class Container:
             collection=collection_name(embedder.name),
             dim=embedder.dim,
         )
-        llm = InstrumentedLLM(build_llm(settings))
-        # With the fake provider both roles share one instance so tests script a single queue.
-        fast = (
-            llm
-            if settings.llm_provider == "fake"
-            else InstrumentedLLM(build_llm(settings, fast=True))
+        db = Database(settings.database_url)
+        guards = UsageGuards(
+            UsageLedger(db, settings.llm_daily_limit_per_model, settings.llm_quota_timezone),
+            cache=ResponseCache(db, settings.llm_cache_ttl_hours)
+            if settings.llm_cache_enabled
+            else None,
         )
-        return cls(settings, Database(settings.database_url), store, llm, embedder, fast)
+        if guards.cache:
+            guards.cache.prune()
+        if settings.llm_provider == "fake":
+            # Offline: no budget or cache, and both roles share one scripted instance.
+            llm = InstrumentedLLM(build_llm(settings))
+            return cls(settings, db, store, llm, embedder, llm, guards)
+        llm = InstrumentedLLM(build_llm(settings, guards=guards))
+        fast = InstrumentedLLM(build_llm(settings, fast=True, guards=guards))
+        return cls(settings, db, store, llm, embedder, fast, guards)
 
     def close(self) -> None:
         """Release file locks and connections."""
