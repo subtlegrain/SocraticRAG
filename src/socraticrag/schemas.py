@@ -29,6 +29,7 @@ class PaperOut(BaseModel):
     status: str
     error: str | None
     num_pages: int | None
+    questions_status: str
     created_at: datetime
 
 
@@ -65,3 +66,27 @@ class SearchHitOut(BaseModel):
     page: int
     score: float
     text: str
+
+
+class ConceptOutAPI(BaseModel):
+    """A key concept of a paper."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    summary: str
+    prerequisites: list[str]
+    pages: list[int]
+
+
+class QuestionOutAPI(BaseModel):
+    """A generated study question (reference answer withheld from students)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    concept_id: str | None
+    level: str
+    text: str
+    pages: list[int]

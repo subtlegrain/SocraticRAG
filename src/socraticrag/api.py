@@ -16,7 +16,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, File, Query, Request, Upl
 from sqlalchemy import select
 
 from socraticrag.container import Container
-from socraticrag.db import Paper, PaperStatus
+from socraticrag.db import Concept, Paper, PaperStatus, Question, QuestionLevel
 from socraticrag.deps import (
     AppError,
     ConflictError,
@@ -33,10 +33,13 @@ from socraticrag.schemas import (
     AskRequest,
     AskResponse,
     CitationOut,
+    ConceptOutAPI,
     HealthResponse,
     PaperOut,
+    QuestionOutAPI,
     SearchHitOut,
 )
+from socraticrag.tutor.questions import generate_study_material
 
 logger = logging.getLogger(__name__)
 
@@ -68,11 +71,24 @@ def _ready_paper(c: Container, paper_id: str) -> Paper:
 
 
 def _run_ingestion(c: Container, paper_id: str) -> None:
-    """Background task: errors are already recorded on the paper row."""
+    """Background task: ingest, then generate questions.
+
+    Errors are already recorded on the paper row, so they are logged, not raised.
+    """
     try:
         ingest_paper(c, paper_id)
     except AppError:
         logger.info("paper %s marked failed", paper_id)
+        return
+    _run_question_generation(c, paper_id)
+
+
+def _run_question_generation(c: Container, paper_id: str) -> None:
+    """Background task: errors are recorded in `questions_status`."""
+    try:
+        generate_study_material(c, paper_id)
+    except AppError:
+        logger.info("question generation failed for %s", paper_id)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -204,6 +220,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             found=result.found,
             citations=[CitationOut(**vars(cit)) for cit in result.citations],
         )
+
+    @app.get("/papers/{paper_id}/concepts", response_model=list[ConceptOutAPI], tags=["study"])
+    def list_concepts(c: ContainerDep, paper_id: str) -> list[Concept]:
+        """Concept map, prerequisites first.
+
+        Returns:
+            Concepts of the paper.
+        """
+        _ready_paper(c, paper_id)
+        with c.db.session() as session:
+            return list(
+                session.scalars(
+                    select(Concept).where(Concept.paper_id == paper_id).order_by(Concept.ordinal)
+                )
+            )
+
+    @app.get("/papers/{paper_id}/questions", response_model=list[QuestionOutAPI], tags=["study"])
+    def list_questions(
+        c: ContainerDep, paper_id: str, level: QuestionLevel | None = None
+    ) -> list[Question]:
+        """Generated questions, easiest level first; optionally one level only.
+
+        Returns:
+            Questions of the paper.
+        """
+        _ready_paper(c, paper_id)
+        stmt = select(Question).where(Question.paper_id == paper_id)
+        if level is not None:
+            stmt = stmt.where(Question.level == level)
+        with c.db.session() as session:
+            return list(session.scalars(stmt.order_by(Question.ordinal)))
+
+    @app.post(
+        "/papers/{paper_id}/questions:regenerate",
+        response_model=PaperOut,
+        status_code=status.HTTP_202_ACCEPTED,
+        tags=["study"],
+    )
+    def regenerate_questions(c: ContainerDep, paper_id: str, background: BackgroundTasks) -> Paper:
+        """Re-run concept and question generation in the background.
+
+        Returns:
+            The paper (poll `questions_status`).
+        """
+        paper = _ready_paper(c, paper_id)
+        if paper.questions_status == PaperStatus.PROCESSING:
+            raise ConflictError("Question generation is already running")
+        background.add_task(_run_question_generation, c, paper_id)
+        return paper
 
     @app.get("/papers/{paper_id}/search", response_model=list[SearchHitOut], tags=["rag"])
     def search(

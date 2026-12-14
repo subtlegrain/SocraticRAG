@@ -36,6 +36,17 @@ def test_upload_then_ask_gives_cited_answer(client: TestClient) -> None:
     hits = client.get(f"/papers/{paper_id}/search", params={"q": "positional encoding sine"}).json()
     assert hits[0]["page"] == 3
 
+    # Phase 2: concepts and leveled questions are generated after ingestion.
+    assert client.get(f"/papers/{paper_id}").json()["questions_status"] == "ready"
+    assert client.get(f"/papers/{paper_id}/concepts").json()
+    questions = client.get(f"/papers/{paper_id}/questions").json()
+    assert questions and {q["level"] for q in questions} <= {
+        "recall",
+        "understanding",
+        "application",
+        "critique",
+    }
+
 
 def test_papers_survive_restart(settings: Settings) -> None:
     with TestClient(create_app(settings)) as first:
