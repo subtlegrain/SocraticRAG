@@ -18,7 +18,7 @@ from typing import Literal
 
 from socraticrag.container import Container
 from socraticrag.db import Paper
-from socraticrag.deps import Settings
+from socraticrag.deps import AppError, Settings
 from socraticrag.ingest.pipeline import ingest_paper
 from socraticrag.retrieval.retriever import Retriever
 
@@ -141,4 +141,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except AppError as err:  # expected failures (quota, missing key): one clear line
+        raise SystemExit(f"error: {err.message}") from None
