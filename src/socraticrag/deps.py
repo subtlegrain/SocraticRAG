@@ -44,6 +44,12 @@ class Settings(BaseSettings):
         extract_media: Extract and describe figures, tables and equations.
         ocr_fallback: Re-read garbled pages (bad Devanagari encoding) from page images.
         log_level: Root log level.
+        log_json: Emit JSON log lines (production).
+        api_keys: Comma-separated accepted `X-API-Key` values; empty disables auth.
+        rate_limit_per_minute: Requests per minute per client; 0 disables.
+        cors_origins: Allowed browser origins for CORS.
+        otel_endpoint: OTLP/HTTP collector base URL; empty disables trace export.
+        service_name: `service.name` resource attribute for traces.
     """
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -67,11 +73,23 @@ class Settings(BaseSettings):
     extract_media: bool = True
     ocr_fallback: bool = True
     log_level: str = "INFO"
+    log_json: bool = False
+    api_keys: SecretStr = SecretStr("")
+    rate_limit_per_minute: int = Field(default=120, ge=0)
+    cors_origins: list[str] = Field(default_factory=list)
+    otel_endpoint: str = ""
+    service_name: str = "socraticrag"
 
     @property
     def database_url(self) -> str:
         """SQLite URL inside `data_dir`."""
         return f"sqlite:///{self.data_dir / 'socraticrag.db'}"
+
+    @property
+    def api_key_set(self) -> frozenset[str]:
+        """Accepted API keys (empty set means auth is off)."""
+        raw = self.api_keys.get_secret_value()
+        return frozenset(k.strip() for k in raw.split(",") if k.strip())
 
     @property
     def assets_dir(self) -> Path:
@@ -135,6 +153,32 @@ class ConflictError(AppError):
     status_code = 409
 
 
+class AuthError(AppError):
+    """Missing or invalid API key."""
+
+    status_code = 401
+
+
+class RateLimitError(AppError):
+    """Too many requests from one client.
+
+    Attributes:
+        retry_after: Seconds until a request will be accepted again.
+    """
+
+    status_code = 429
+
+    def __init__(self, message: str, retry_after: float) -> None:
+        """Create the error.
+
+        Args:
+            message: Explanation for the client.
+            retry_after: Seconds to wait.
+        """
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 class ParsingError(AppError):
     """The uploaded file could not be parsed."""
 
@@ -163,12 +207,18 @@ async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
     Returns:
         JSON `{"error": <class name>, "detail": <message>}` with the error's status code.
     """
+    headers = {}
+    if isinstance(exc, RateLimitError):
+        headers["Retry-After"] = str(max(1, round(exc.retry_after)))
+    if isinstance(exc, AuthError):
+        headers["WWW-Authenticate"] = "ApiKey"
     return JSONResponse(
         status_code=exc.status_code,
         content={
             "error": type(exc).__name__,
             "detail": exc.message,
         },
+        headers=headers,
     )
 
 
