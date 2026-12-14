@@ -145,3 +145,40 @@ def test_fallback_switches_on_llm_error_but_not_for_images() -> None:
     assert llm.generate_structured("q", Out).answer
     with pytest.raises(LLMError):
         llm.generate("q", images=[ImagePart(b"x")])
+
+
+def _quota_error(delay: str, quota_id: str) -> genai_errors.APIError:
+    return genai_errors.APIError(
+        429,
+        {
+            "error": {
+                "message": "quota",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [
+                    {"violations": [{"quotaId": quota_id}]},
+                    {"retryDelay": delay},
+                ],
+            }
+        },
+    )
+
+
+def test_daily_quota_is_not_retried_and_says_so() -> None:
+    client, models = _gemini(
+        [_quota_error("1484s", "GenerateRequestsPerDayPerProjectPerModel-FreeTier")]
+    )
+    with pytest.raises(LLMError, match="quota exhausted.*25 min") as info:
+        client.generate("q")
+    assert info.value.status_code == 429
+    assert len(models.calls) == 1
+
+
+def test_short_rate_limit_is_still_retried() -> None:
+    client, models = _gemini(
+        [
+            _quota_error("2s", "GenerateRequestsPerMinutePerProjectPerModel"),
+            SimpleNamespace(text="ok"),
+        ]
+    )
+    assert client.generate("q") == "ok"
+    assert len(models.calls) == 2
