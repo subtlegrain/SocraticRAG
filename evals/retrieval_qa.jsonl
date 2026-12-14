@@ -10,3 +10,6 @@
 {"id": "q10", "paper": "sample.pdf", "question": "How does the cost of self-attention grow with input length compared to an RNN?", "expected_pages": [4]}
 {"id": "q11", "paper": "sample.pdf", "question": "Which techniques make attention cheaper for long documents?", "expected_pages": [4]}
 {"id": "q12", "paper": "sample.pdf", "question": "What is the maximum path length between two positions in a convolutional layer?", "expected_pages": [4]}
+{"id": "q13", "paper": "sample.pdf", "question": "Which diagram shows how heads are combined before the final projection?", "expected_pages": [3]}
+{"id": "q14", "paper": "sample.pdf", "question": "What is the number of sequential operations for a recurrent layer according to the table?", "expected_pages": [4]}
+{"id": "q15", "paper": "sample.pdf", "question": "Show me the equation that defines attention with Q, K and V.", "expected_pages": [2]}
