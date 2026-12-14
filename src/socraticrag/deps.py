@@ -44,6 +44,11 @@ class Settings(BaseSettings):
         retrieval_top_k: Chunks returned to the answer and tutor prompts.
         retrieval_mode: `hybrid` (dense + BM25, RRF fused) or `dense` only.
         extract_media: Extract and describe figures, tables and equations.
+        llm_daily_limit_per_model: Our own cap on generate calls per model per day
+            (0 = unlimited). Set to the provider's free-tier limit, e.g. 20.
+        llm_quota_timezone: Day boundary for the daily cap (Gemini resets at midnight Pacific).
+        llm_cache_enabled: Reuse answers to identical model requests.
+        llm_cache_ttl_hours: How long cached answers stay valid.
         max_equations: Equation items kept per paper (numbered first).
         max_media_descriptions: Vision calls per paper; other media keep captions.
         ocr_fallback: Re-read garbled pages (bad Devanagari encoding) from page images.
@@ -76,6 +81,10 @@ class Settings(BaseSettings):
     retrieval_top_k: int = Field(default=5, ge=1, le=50)
     retrieval_mode: Literal["hybrid", "dense"] = "hybrid"
     extract_media: bool = True
+    llm_daily_limit_per_model: int = Field(default=0, ge=0)
+    llm_quota_timezone: str = "America/Los_Angeles"
+    llm_cache_enabled: bool = True
+    llm_cache_ttl_hours: int = Field(default=168, ge=0)
     max_equations: int = Field(default=25, ge=0)
     max_media_descriptions: int = Field(default=15, ge=0)
     ocr_fallback: bool = True
@@ -204,6 +213,29 @@ class LLMError(AppError):
     status_code = 502
 
 
+class QuotaExceededError(LLMError):
+    """A model's daily budget (ours or the provider's) is used up.
+
+    Attributes:
+        model: Model id the limit applies to.
+        retry_after: Seconds until calls may succeed again, if known.
+    """
+
+    status_code = 429
+
+    def __init__(self, message: str, model: str, retry_after: float | None = None) -> None:
+        """Create the error.
+
+        Args:
+            message: Explanation for the client.
+            model: Model id.
+            retry_after: Seconds to wait, if known.
+        """
+        super().__init__(message)
+        self.model = model
+        self.retry_after = retry_after
+
+
 async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
     """Turn an `AppError` into a JSON response.
 
@@ -215,7 +247,7 @@ async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
         JSON `{"error": <class name>, "detail": <message>}` with the error's status code.
     """
     headers = {}
-    if isinstance(exc, RateLimitError):
+    if isinstance(exc, RateLimitError | QuotaExceededError) and exc.retry_after:
         headers["Retry-After"] = str(max(1, round(exc.retry_after)))
     if isinstance(exc, AuthError):
         headers["WWW-Authenticate"] = "ApiKey"

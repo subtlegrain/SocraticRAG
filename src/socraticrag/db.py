@@ -155,6 +155,29 @@ class TutorSession(Base):
     )
 
 
+class LlmUsage(Base):
+    """Model calls made per day (the day follows the provider's quota timezone)."""
+
+    __tablename__ = "llm_usage"
+
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)
+    model: Mapped[str] = mapped_column(String(120), primary_key=True)
+    requests: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class LlmCacheEntry(Base):
+    """A cached model response keyed by a hash of the full request."""
+
+    __tablename__ = "llm_cache"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    model: Mapped[str] = mapped_column(String(120))
+    response: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True
+    )
+
+
 class Database:
     """Owns the engine and hands out short-lived sessions."""
 

@@ -3,15 +3,19 @@
 from socraticrag.deps import Settings
 from socraticrag.llm.base import Embedder, LLMClient
 from socraticrag.llm.fake import FakeLLM, HashEmbedder
+from socraticrag.llm.guard import CachedLLM, GuardedLLM, UsageGuards
 
 
-def build_llm(settings: Settings, *, fast: bool = False) -> LLMClient:
+def build_llm(
+    settings: Settings, *, fast: bool = False, guards: UsageGuards | None = None
+) -> LLMClient:
     """Return the configured chat model (with Groq fallback when a key is set).
 
     Args:
         settings: App settings.
         fast: Build the background-work model (`gemini_fast_model`, minimal thinking)
             instead of the tutoring model.
+        guards: Budget, breaker and cache shared by all clients; None disables them.
 
     Returns:
         An `LLMClient`.
@@ -20,20 +24,20 @@ def build_llm(settings: Settings, *, fast: bool = False) -> LLMClient:
         return FakeLLM()
     from socraticrag.llm.gemini import GeminiClient
 
-    primary: LLMClient = (
-        GeminiClient(settings.gemini_api_key, settings.gemini_fast_model, thinking_level="minimal")
-        if fast
-        else GeminiClient(
-            settings.gemini_api_key,
-            settings.gemini_model,
-            thinking_level=settings.gemini_thinking_level or None,
-        )
-    )
+    model = settings.gemini_fast_model if fast else settings.gemini_model
+    thinking = "minimal" if fast else (settings.gemini_thinking_level or None)
+    gemini = GeminiClient(settings.gemini_api_key, model, thinking_level=thinking)
+    chain: LLMClient = GuardedLLM(gemini, model, guards) if guards else gemini
     if settings.groq_api_key.get_secret_value():
         from socraticrag.llm.groq import FallbackLLM, GroqClient
 
-        return FallbackLLM(primary, GroqClient(settings.groq_api_key, settings.groq_model))
-    return primary
+        groq: LLMClient = GroqClient(settings.groq_api_key, settings.groq_model)
+        if guards:
+            groq = GuardedLLM(groq, settings.groq_model, guards)
+        chain = FallbackLLM(chain, groq)
+    if guards and guards.cache:
+        chain = CachedLLM(chain, guards.cache)
+    return chain
 
 
 def build_embedder(settings: Settings) -> Embedder:

@@ -132,3 +132,23 @@ class SessionOut(BaseModel):
     mastered: bool
     misconceptions: list[str]
     messages: list[MessageOut]
+
+
+class ModelUsageOut(BaseModel):
+    """Today's usage of one model."""
+
+    used: int
+    limit: int | None
+    remaining: int | None
+    paused_for_seconds: int
+
+
+class UsageOut(BaseModel):
+    """Model usage and cache status."""
+
+    day: str
+    resets_in_seconds: int
+    models: dict[str, ModelUsageOut]
+    cache_entries: int | None
+    cache_hits: int
+    cache_misses: int

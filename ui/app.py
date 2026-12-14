@@ -38,6 +38,22 @@ def api(method: str, path: str, **kwargs: Any) -> Any:
     return response.json() if response.content else None
 
 
+def usage_panel() -> None:
+    """Model calls left today, so a student knows before the quota runs out."""
+    usage = api("GET", "/usage")
+    if not usage["models"]:
+        return
+    with st.sidebar.expander("AI usage today", expanded=False):
+        for model, m in usage["models"].items():
+            left = "unlimited" if m["remaining"] is None else f"{m['remaining']} left"
+            line = f"**{model}**: {m['used']} used, {left}"
+            if paused := m["paused_for_seconds"]:
+                line += f" (paused {paused // 3600}h {paused % 3600 // 60}m)"
+            st.markdown(line)
+        hours = usage["resets_in_seconds"] // 3600
+        st.caption(f"Resets in about {hours} h. Cached answers reused: {usage['cache_hits']}.")
+
+
 def sidebar() -> str | None:
     """Upload and pick a paper; return the selected paper id."""
     st.sidebar.header("Papers")
@@ -57,6 +73,7 @@ def sidebar() -> str | None:
                     state="complete",
                 )
         st.session_state.paper_id = paper["id"]
+    usage_panel()
     papers = api("GET", "/papers")
     if not papers:
         st.sidebar.info("No papers yet.")

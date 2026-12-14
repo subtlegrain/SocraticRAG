@@ -49,12 +49,14 @@ from socraticrag.schemas import (
     CitationOut,
     ConceptOutAPI,
     HealthResponse,
+    ModelUsageOut,
     PaperOut,
     QuestionOutAPI,
     SearchHitOut,
     SessionOut,
     StartSessionRequest,
     StudentMessage,
+    UsageOut,
 )
 from socraticrag.security import Guard
 from socraticrag.tutor.questions import generate_study_material
@@ -195,6 +197,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ok = all(v == "ok" for v in checks.values())
         body = ReadinessOut(status="ok" if ok else "unavailable", checks=checks)
         return JSONResponse(body.model_dump(), status_code=200 if ok else 503)
+
+    @app.get("/usage", response_model=UsageOut, tags=["ops"])
+    def usage(c: ContainerDep) -> UsageOut:
+        """Model calls used today per model, budget left, pauses and cache stats.
+
+        Returns:
+            Usage summary.
+        """
+        cfg_ = c.settings
+        guards = c.guards
+        used = guards.ledger.today()
+        models = set(used)
+        if cfg_.llm_provider != "fake":
+            models |= {cfg_.gemini_model, cfg_.gemini_fast_model}
+        limit = guards.ledger.limit or None
+        return UsageOut(
+            day=guards.ledger.day(),
+            resets_in_seconds=int(guards.ledger.seconds_until_reset()),
+            models={
+                m: ModelUsageOut(
+                    used=used.get(m, 0),
+                    limit=limit,
+                    remaining=max(limit - used.get(m, 0), 0) if limit else None,
+                    paused_for_seconds=int(guards.breaker.remaining(m)),
+                )
+                for m in sorted(models)
+            },
+            cache_entries=guards.cache.size() if guards.cache else None,
+            cache_hits=guards.cache.hits if guards.cache else 0,
+            cache_misses=guards.cache.misses if guards.cache else 0,
+        )
 
     @app.get("/metrics", tags=["ops"], include_in_schema=False)
     def metrics() -> Response:
