@@ -82,9 +82,10 @@ def test_hint_ladder_escalates_then_explains(client: TestClient, session: dict[s
     for _ in range(4):
         _llm(client).push(_ev("partial"))
         kinds.append(_send(client, session["id"], "something about size")["messages"][-1]["kind"])
-    assert kinds == ["hint_1", "hint_2", "hint_3", "mastery"]
+    # After three hints the explanation ends with a transfer question (one message).
+    assert kinds == ["hint_1", "hint_2", "hint_3", "explanation"]
     state = client.get(f"/tutor/sessions/{session['id']}").json()
-    assert [m["kind"] for m in state["messages"][-2:]] == ["explanation", "mastery"]
+    assert state["phase"] == "mastery"
 
 
 def test_misconception_is_challenged_and_recorded(
@@ -104,7 +105,8 @@ def test_stuck_student_gets_one_hint_then_explanation(
     assert state["messages"][-1]["kind"] == "hint_1"
     _llm(client).push(_ev("stuck"))
     state = _send(client, session["id"], "still no idea")
-    assert [m["kind"] for m in state["messages"][-2:]] == ["explanation", "mastery"]
+    assert state["messages"][-1]["kind"] == "explanation"
+    assert state["phase"] == "mastery"
 
 
 def test_unnamed_misconception_falls_back_to_hint(
@@ -165,3 +167,26 @@ def test_unknown_session_and_question(client: TestClient) -> None:
 def test_leak_detector() -> None:
     assert leaks_answer(f"Well, {REFERENCE[:80]} indeed", REFERENCE)
     assert not leaks_answer("What happens to the variance as d_k grows?", REFERENCE)
+
+
+def test_one_model_call_per_answer(client: TestClient, session: dict[str, Any]) -> None:
+    llm = _llm(client)
+    llm.push(Evaluation(verdict="partial", feedback="", reply="What happens to the variance?"))
+    before = len(llm.calls)
+    state = _send(client, session["id"], "something about size")
+    assert state["messages"][-1]["content"] == "What happens to the variance?"
+    # One tutor call; the second is the fast-model leak check on the hint.
+    assert len(llm.calls) - before == 2
+
+
+def test_reply_plan_matches_routing() -> None:
+    from socraticrag.tutor.graph import next_node
+
+    assert next_node("answer", "partial", 0, 0) == "hint"
+    assert next_node("answer", "partial", 3, 0) == "explain"
+    assert next_node("answer", "stuck", 0, 0) == "hint"
+    assert next_node("answer", "stuck", 1, 0) == "explain"
+    assert next_node("answer", "misconception", 0, 0) == "challenge"
+    assert next_node("answer", "correct", 2, 0) == "mastery_check"
+    assert next_node("mastery", "partial", 0, 1) == "hint"
+    assert next_node("mastery", "partial", 0, 2) == "complete"

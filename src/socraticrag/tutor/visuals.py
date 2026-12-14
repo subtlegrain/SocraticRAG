@@ -192,7 +192,7 @@ class VisualBuilder:
         for m in (m for m in media if m.kind == "equation"):
             latex = str(m.extra.get("latex") or "")
             try:
-                steps = self.c.llm.generate_structured(
+                steps = self.c.fast_llm.generate_structured(
                     f"Break this equation into 2-4 steps a student can follow.\n"
                     f"LaTeX: {latex}\nAs extracted: {m.text[:600]}",
                     EquationSteps,
@@ -214,7 +214,7 @@ class VisualBuilder:
     def diagram(self, prompt_context: str) -> list[Attachment]:
         """A validated Mermaid diagram, or nothing."""
         try:
-            out = self.c.llm.generate_structured(
+            out = self.c.fast_llm.generate_structured(
                 f"{prompt_context}\n\nIf a small diagram of the process or architecture would "
                 "help the student, write it in Mermaid (max 12 nodes, plain-text labels).",
                 DiagramOut,
