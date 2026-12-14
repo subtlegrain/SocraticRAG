@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import logging
 import re
-import statistics
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
@@ -24,7 +23,7 @@ import pymupdf
 from pydantic import BaseModel, Field
 
 from socraticrag.deps import LLMError
-from socraticrag.ingest.pdf import ParsedDocument, TextBlock
+from socraticrag.ingest.pdf import ParsedDocument, TextBlock, body_font_size
 from socraticrag.llm.base import ImagePart, LLMClient
 
 logger = logging.getLogger(__name__)
@@ -157,7 +156,7 @@ def repair_garbled_pages(path: Path, doc: ParsedDocument, llm: LLMClient) -> Par
     title = doc.title
     if 1 in repaired and repaired[1]:
         title = next((b.text for b in repaired[1] if b.bold), repaired[1][0].text)
-    body = statistics.median(b.size for b in blocks) if blocks else doc.body_size
+    body = body_font_size(blocks) if blocks else doc.body_size
     return replace(doc, blocks=blocks, title=title, body_size=body)
 
 
