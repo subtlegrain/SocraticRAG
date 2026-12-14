@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+.claude
+.env
+.evidence
+.pytest_cache
+.ruff_cache
+.mypy_cache
+**/__pycache__
+data
+qdrant_storage
+tests
+evals
+*.db
