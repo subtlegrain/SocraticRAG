@@ -27,6 +27,7 @@ from pydantic import BaseModel
 from socraticrag.deps import AppError, Settings
 from socraticrag.llm.base import Embedder, ImagePart, LLMClient, T
 
+_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
 tracer = trace.get_tracer("socraticrag")
 
@@ -142,9 +143,11 @@ def add_request_context(app: FastAPI) -> None:
         finally:
             elapsed = time.perf_counter() - start
             route = getattr(request.scope.get("route"), "path", "unmatched")
-            HTTP_REQUESTS.labels(request.method, route, str(status)).inc()
-            HTTP_LATENCY.labels(request.method, route).observe(elapsed)
-            access.info("%s %s %d %.1fms", request.method, route, status, elapsed * 1000)
+            # Client-controlled values must not become unbounded label sets.
+            method = request.method if request.method in _METHODS else "OTHER"
+            HTTP_REQUESTS.labels(method, route, str(status)).inc()
+            HTTP_LATENCY.labels(method, route).observe(elapsed)
+            access.info("%s %s %d %.1fms", method, route, status, elapsed * 1000)
             request_id_var.reset(token)
 
 

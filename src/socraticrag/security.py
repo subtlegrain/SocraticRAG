@@ -34,6 +34,9 @@ class TokenBucket:
         self.capacity = float(burst or per_minute)
         self._buckets: dict[str, tuple[float, float]] = {}
         self._lock = threading.Lock()
+        # A bucket idle this long has refilled completely, so dropping it is lossless.
+        self._idle_after = self.capacity / self.rate if self.rate else 60.0
+        self._next_prune = 0.0
 
     def take(self, client: str) -> float:
         """Consume one token.
@@ -46,6 +49,8 @@ class TokenBucket:
         """
         now = time.monotonic()
         with self._lock:
+            if now >= self._next_prune:
+                self._prune(now)
             tokens, last = self._buckets.get(client, (self.capacity, now))
             tokens = min(self.capacity, tokens + (now - last) * self.rate)
             if tokens >= 1.0:
@@ -53,6 +58,15 @@ class TokenBucket:
                 return 0.0
             self._buckets[client] = (tokens, now)
             return (1.0 - tokens) / self.rate
+
+    def _prune(self, now: float) -> None:
+        """Drop full (idle) buckets so memory stays bounded by active clients."""
+        self._buckets = {k: v for k, v in self._buckets.items() if now - v[1] < self._idle_after}
+        self._next_prune = now + min(self._idle_after, 60.0)
+
+    def __len__(self) -> int:
+        """Number of tracked clients."""
+        return len(self._buckets)
 
 
 class Guard:
@@ -87,7 +101,7 @@ class Guard:
         if request.url.path in EXEMPT_PATHS:
             return
         client = self._authenticate(request)
-        if self.bucket and (wait := self.bucket.take(client)):
+        if self.bucket is not None and (wait := self.bucket.take(client)):
             raise RateLimitError("Rate limit exceeded", retry_after=wait)
 
 

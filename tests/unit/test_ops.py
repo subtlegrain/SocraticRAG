@@ -59,3 +59,25 @@ def test_metrics_count_requests_and_llm_calls(client: TestClient) -> None:
 def test_readiness_reports_dependencies(client: TestClient) -> None:
     body = client.get("/ready").json()
     assert body == {"status": "ok", "checks": {"database": "ok", "vector_store": "ok"}}
+
+
+def test_idle_buckets_are_pruned(monkeypatch: pytest.MonkeyPatch) -> None:
+    from socraticrag import security
+
+    clock = [0.0]
+    monkeypatch.setattr(security.time, "monotonic", lambda: clock[0])
+    bucket = security.TokenBucket(per_minute=60)
+    for i in range(1000):
+        bucket.take(f"ip{i}")
+    assert len(bucket) == 1000
+    clock[0] += 120  # every bucket has fully refilled
+    bucket.take("fresh")
+    assert len(bucket) == 1
+
+
+def test_unknown_http_methods_share_one_label(client: TestClient) -> None:
+    for verb in ("FOO1", "FOO2"):
+        client.request(verb, "/health")
+    body = client.get("/metrics").text
+    assert 'method="OTHER"' in body
+    assert "FOO1" not in body
