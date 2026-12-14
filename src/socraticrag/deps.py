@@ -41,6 +41,7 @@ class Settings(BaseSettings):
         chunk_max_chars: Target upper bound for one chunk's text.
         retrieval_top_k: Chunks returned to the answer and tutor prompts.
         retrieval_mode: `hybrid` (dense + BM25, RRF fused) or `dense` only.
+        extract_media: Extract and describe figures, tables and equations.
         log_level: Root log level.
     """
 
@@ -62,12 +63,18 @@ class Settings(BaseSettings):
     chunk_max_chars: int = Field(default=1200, ge=200)
     retrieval_top_k: int = Field(default=5, ge=1, le=50)
     retrieval_mode: Literal["hybrid", "dense"] = "hybrid"
+    extract_media: bool = True
     log_level: str = "INFO"
 
     @property
     def database_url(self) -> str:
         """SQLite URL inside `data_dir`."""
         return f"sqlite:///{self.data_dir / 'socraticrag.db'}"
+
+    @property
+    def assets_dir(self) -> Path:
+        """Folder holding rendered figure, table and equation crops."""
+        return self.data_dir / "assets"
 
     @property
     def uploads_dir(self) -> Path:

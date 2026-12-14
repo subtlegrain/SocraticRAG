@@ -72,3 +72,8 @@ plugins = ["pydantic.mypy"]
 [[tool.mypy.overrides]]
 module = ["fastembed.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# PyMuPDF ships partial type hints; its constructors and methods are untyped.
+module = ["socraticrag.ingest.media", "socraticrag.ingest.pdf"]
+disallow_untyped_calls = false

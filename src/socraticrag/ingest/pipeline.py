@@ -7,6 +7,7 @@ Re-running ingestion replaces the paper's chunks and points, so retries are safe
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 
 from sqlalchemy import delete, update
@@ -15,6 +16,7 @@ from socraticrag.container import Container
 from socraticrag.db import Chunk, Paper, PaperStatus
 from socraticrag.deps import AppError, NotFoundError
 from socraticrag.ingest.chunking import chunk_document
+from socraticrag.ingest.media import MediaResult, describe, extract_media, media_text
 from socraticrag.ingest.pdf import parse_pdf
 from socraticrag.retrieval.store import IndexedChunk
 
@@ -44,6 +46,12 @@ def _set_status(c: Container, paper_id: str, status: PaperStatus, error: str | N
             raise NotFoundError(f"Paper {paper_id} not found")
         paper.status = status
         paper.error = error
+
+
+def _section_at(rows: list[Chunk], page: int) -> str | None:
+    """Section of the last text chunk starting on or before `page`."""
+    before = [r.section for r in rows if r.page_start <= page and r.section]
+    return before[-1] if before else None
 
 
 def recover_interrupted(c: Container) -> int:
@@ -105,6 +113,13 @@ def _ingest(c: Container, paper_id: str) -> None:
         path = Path(paper.file_path)
 
     parsed = parse_pdf(path)
+    media = MediaResult(items=[], consumed=set())
+    if c.settings.extract_media:
+        media = extract_media(
+            path, parsed.blocks, parsed.body_size, c.settings.assets_dir / paper_id
+        )
+        describe(media.items, c.llm)
+        parsed = replace(parsed, blocks=[b for b in parsed.blocks if b not in media.consumed])
     text_chunks = chunk_document(parsed, c.settings.chunk_max_chars)
     rows = [
         Chunk(
@@ -117,6 +132,24 @@ def _ingest(c: Container, paper_id: str) -> None:
             text=tc.text,
         )
         for tc in text_chunks
+    ]
+    rows += [
+        Chunk(
+            paper_id=paper_id,
+            ordinal=len(rows) + i,
+            kind=item.kind,
+            section=_section_at(rows, item.page),
+            page_start=item.page,
+            page_end=item.page,
+            text=media_text(item),
+            extra={
+                "image": Path(item.image_path).name if item.image_path else None,
+                "caption": item.caption,
+                "rows": item.rows,
+                "latex": item.latex,
+            },
+        )
+        for i, item in enumerate(media.items)
     ]
     title = parsed.title
     texts = [embedding_text(title, row) for row in rows]

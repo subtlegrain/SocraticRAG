@@ -72,3 +72,24 @@ def test_papers_survive_restart(settings: Settings) -> None:
         assert paper_id in listed
         hits = second.get(f"/papers/{paper_id}/search", params={"q": "masking"}).json()
         assert hits, "vectors must persist across restarts"
+
+
+def test_figures_tables_equations_are_indexed(media_client: TestClient) -> None:
+    paper_id = upload_sample(media_client)
+    search = f"/papers/{paper_id}/search"
+
+    figure = media_client.get(search, params={"q": "multi-head diagram", "kinds": "figure"}).json()
+    assert figure and figure[0]["page"] == 3
+    assert figure[0]["text"].startswith("Figure 1")
+    image = media_client.get(figure[0]["image_url"])
+    assert image.status_code == 200 and image.content.startswith(b"\x89PNG")
+
+    table = media_client.get(search, params={"q": "cost per layer", "kinds": "table"}).json()
+    assert table and "| Recurrent | O(n d^2) |" in table[0]["text"]
+
+    equation = media_client.get(search, params={"q": "softmax", "kinds": "equation"}).json()
+    assert equation and equation[0]["page"] == 2
+
+    # Table cells and figure labels must not leak into plain text chunks.
+    text_hits = media_client.get(search, params={"q": "Sequential ops Max path", "k": 20}).json()
+    assert all("Sequential ops" not in h["text"] for h in text_hits if h["kind"] == "text")

@@ -21,6 +21,7 @@ def settings(tmp_path: Path) -> Settings:
         llm_provider="fake",
         embedding_provider="hash",
         embedding_dim=256,
+        extract_media=False,  # ~1 s per upload; media tests opt in via `media_client`
     )
 
 
@@ -28,6 +29,12 @@ def settings(tmp_path: Path) -> Settings:
 def client(settings: Settings) -> Iterator[TestClient]:
     with TestClient(create_app(settings)) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def media_client(settings: Settings) -> Iterator[TestClient]:
+    with TestClient(create_app(settings.model_copy(update={"extract_media": True}))) as c:
+        yield c
 
 
 def upload_sample(client: TestClient) -> str:

@@ -69,19 +69,25 @@ def score(ranked_pages: list[list[int]], expected: list[set[int]]) -> Scores:
     )
 
 
-def run(embedder: str, k: int) -> dict[str, Scores]:
+def run(embedder: str, k: int, media: bool = True) -> dict[str, Scores]:
     """Ingest fixtures and score both retrieval modes.
 
     Args:
         embedder: Embedding provider name.
         k: Cut-off rank.
+        media: Extract figure, table and equation chunks.
 
     Returns:
         Scores keyed by mode.
     """
     rows = load_dataset()
     with tempfile.TemporaryDirectory() as tmp:
-        settings = Settings(data_dir=Path(tmp), llm_provider="fake", embedding_provider=embedder)  # type: ignore[arg-type]
+        settings = Settings(
+            data_dir=Path(tmp),
+            llm_provider="fake",
+            embedding_provider=embedder,  # type: ignore[arg-type]
+            extract_media=media,
+        )
         c = Container.build(settings)
         try:
             paper_ids: dict[str, str] = {}
@@ -113,11 +119,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--embedder", default="hash", choices=["hash", "fastembed", "gemini"])
     parser.add_argument("--k", type=int, default=5)
+    parser.add_argument("--no-media", action="store_true", help="Text chunks only")
     args = parser.parse_args()
-    results = run(args.embedder, args.k)
-    print(f"| embedder | mode | hit@{args.k} | MRR | n |\n|---|---|---|---|---|")
+    results = run(args.embedder, args.k, media=not args.no_media)
+    media = "off" if args.no_media else "on"
+    print(f"| embedder | media | mode | hit@{args.k} | MRR | n |\n|---|---|---|---|---|---|")
     for mode, s in results.items():
-        print(f"| {args.embedder} | {mode} | {s.hit_rate:.3f} | {s.mrr:.3f} | {s.n} |")
+        print(f"| {args.embedder} | {media} | {mode} | {s.hit_rate:.3f} | {s.mrr:.3f} | {s.n} |")
 
 
 if __name__ == "__main__":

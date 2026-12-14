@@ -41,12 +41,15 @@ class AskRequest(BaseModel):
 
 
 class CitationOut(BaseModel):
-    """A cited source."""
+    """A cited source; figures, tables and equations link to their image."""
 
     chunk_id: str
+    kind: str = "text"
     page: int
     section: str | None
     snippet: str
+    image_url: str | None = None
+    latex: str | None = None
 
 
 class AskResponse(BaseModel):
@@ -66,6 +69,7 @@ class SearchHitOut(BaseModel):
     page: int
     score: float
     text: str
+    image_url: str | None = None
 
 
 class ConceptOutAPI(BaseModel):

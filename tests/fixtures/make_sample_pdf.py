@@ -156,7 +156,8 @@ def _figure(page: pymupdf.Page, y: float) -> float:
     for label, x, yy in zip(labels, xs, ys, strict=True):
         rect = pymupdf.Rect(x, yy, x + 90, yy + 26)
         page.draw_rect(rect, color=(0.1, 0.2, 0.5), fill=(0.85, 0.9, 1.0), width=1)
-        page.insert_textbox(rect + (0, 7, 0, 0), label, fontsize=9, align=1)
+        if page.insert_textbox(rect + (0, 6, 0, 0), label, fontsize=9, align=1) < 0:
+            raise ValueError(f"figure label does not fit: {label}")
     for yy in (y, y + 40, y + 80):
         page.draw_line((MARGIN + 90, y + 53), (170, yy + 13), color=(0.2, 0.2, 0.2))
         page.draw_line((260, yy + 13), (330, y + 53), color=(0.2, 0.2, 0.2))
@@ -172,9 +173,10 @@ def _table(page: pymupdf.Page, y: float) -> float:
             rect = pymupdf.Rect(
                 MARGIN + c * col_w, y + r * 20, MARGIN + (c + 1) * col_w, y + (r + 1) * 20
             )
-            page.draw_rect(rect, color=(0.4, 0.4, 0.4), width=0.5)
+            page.draw_rect(rect, color=(0.2, 0.2, 0.2), width=1)
             font = "hebo" if r == 0 else "helv"
-            page.insert_textbox(rect + (4, 5, -4, 0), cell, fontsize=9, fontname=font)
+            if page.insert_textbox(rect + (4, 3, -4, 0), cell, fontsize=9, fontname=font) < 0:
+                raise ValueError(f"table cell text does not fit: {cell}")
     return y + len(TABLE) * 20 + 8
 
 

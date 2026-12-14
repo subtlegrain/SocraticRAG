@@ -25,12 +25,16 @@ class TextBlock:
         text: Block text with internal line breaks joined by spaces.
         size: Dominant font size in points.
         bold: True if most characters are bold.
+        bbox: (x0, y0, x1, y1) in PDF points.
+        font: Dominant font name (used to spot math and monospace).
     """
 
     page: int
     text: str
     size: float
     bold: bool
+    bbox: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    font: str = ""
 
 
 @dataclass(frozen=True)
@@ -70,11 +74,21 @@ def _block_from_dict(page_no: int, block: dict[str, object]) -> TextBlock | None
         for w, span in zip(weights, spans, strict=True)
         if int(span.get("flags", 0)) & 16 or "bold" in str(span.get("font", "")).lower()
     )
+    fonts = [str(span.get("font", "")) for span in spans]
+    font = max(
+        set(fonts), key=lambda f: sum(w for w, g in zip(weights, fonts, strict=True) if g == f)
+    )
+    raw_bbox = block.get("bbox")
+    x0, y0, x1, y1 = (
+        (float(v) for v in raw_bbox) if isinstance(raw_bbox, (list, tuple)) else (0, 0, 0, 0)
+    )
     return TextBlock(
         page=page_no,
         text=" ".join(text.split()),
         size=round(size, 1),
         bold=bold_chars * 2 > sum(weights),
+        bbox=(x0, y0, x1, y1),
+        font=font,
     )
 
 
@@ -91,7 +105,7 @@ def parse_pdf(path: Path) -> ParsedDocument:
         ParsingError: The file is not a readable PDF, is encrypted, or has no text layer.
     """
     try:
-        doc: Any = pymupdf.open(path)  # type: ignore[no-untyped-call]
+        doc: Any = pymupdf.open(path)
     except (pymupdf.FileDataError, RuntimeError) as exc:
         raise ParsingError(f"Not a readable PDF: {path.name}") from exc
     with doc:
