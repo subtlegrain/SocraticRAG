@@ -12,6 +12,7 @@ from socraticrag.db import Database
 from socraticrag.deps import Settings
 from socraticrag.llm.base import Embedder, LLMClient
 from socraticrag.llm.factory import build_embedder, build_llm
+from socraticrag.observability import InstrumentedEmbedder, InstrumentedLLM
 from socraticrag.retrieval.store import VectorStore, collection_name
 
 
@@ -45,14 +46,15 @@ class Container:
         """
         settings.data_dir.mkdir(parents=True, exist_ok=True)
         settings.uploads_dir.mkdir(parents=True, exist_ok=True)
-        embedder = build_embedder(settings)
+        embedder = InstrumentedEmbedder(build_embedder(settings))
         store = VectorStore(
             path=settings.data_dir / "qdrant",
             url=settings.qdrant_url,
             collection=collection_name(embedder.name),
             dim=embedder.dim,
         )
-        return cls(settings, Database(settings.database_url), store, build_llm(settings), embedder)
+        llm = InstrumentedLLM(build_llm(settings))
+        return cls(settings, Database(settings.database_url), store, llm, embedder)
 
     def close(self) -> None:
         """Release file locks and connections."""

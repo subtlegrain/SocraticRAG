@@ -228,6 +228,18 @@ class VectorStore:
             limit=limit,
         )
 
+    def ping(self) -> None:
+        """Check the collection is reachable.
+
+        Raises:
+            RetrievalError: Qdrant does not answer.
+        """
+        try:
+            with self._lock:
+                self.client.collection_exists(self.collection)
+        except _QDRANT_ERRORS as exc:
+            raise RetrievalError("Qdrant unreachable") from exc
+
     def close(self) -> None:
         """Release the client (and the local folder lock)."""
         with self._lock:
