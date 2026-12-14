@@ -69,16 +69,19 @@ def score(ranked_pages: list[list[int]], expected: list[set[int]]) -> Scores:
     )
 
 
-def run(embedder: str, k: int, media: bool = True) -> dict[str, Scores]:
+def run(
+    embedder: str, k: int, media: bool = True, fastembed_model: str | None = None
+) -> dict[tuple[str, str], Scores]:
     """Ingest fixtures and score both retrieval modes.
 
     Args:
         embedder: Embedding provider name.
         k: Cut-off rank.
         media: Extract figure, table and equation chunks.
+        fastembed_model: Override the local embedding model.
 
     Returns:
-        Scores keyed by mode.
+        Scores keyed by (mode, paper), plus (mode, "all").
     """
     rows = load_dataset()
     with tempfile.TemporaryDirectory() as tmp:
@@ -87,6 +90,7 @@ def run(embedder: str, k: int, media: bool = True) -> dict[str, Scores]:
             llm_provider="fake",
             embedding_provider=embedder,  # type: ignore[arg-type]
             extract_media=media,
+            **({"fastembed_model": fastembed_model} if fastembed_model else {}),
         )
         c = Container.build(settings)
         try:
@@ -99,7 +103,7 @@ def run(embedder: str, k: int, media: bool = True) -> dict[str, Scores]:
                 ingest_paper(c, paper.id)
                 paper_ids[name] = paper.id
             expected = [set(map(int, r["expected_pages"])) for r in rows]  # type: ignore[call-overload]
-            results: dict[str, Scores] = {}
+            results: dict[tuple[str, str], Scores] = {}
             modes: tuple[Literal["dense", "hybrid"], ...] = ("dense", "hybrid")
             for mode in modes:
                 retriever = Retriever(c.db, c.store, c.embedder, mode)
@@ -108,7 +112,12 @@ def run(embedder: str, k: int, media: bool = True) -> dict[str, Scores]:
                     for r in rows
                     if (q := str(r["question"]))
                 ]
-                results[mode] = score(ranked, expected)
+                results[(mode, "all")] = score(ranked, expected)
+                for name in paper_ids:
+                    idx = [i for i, r in enumerate(rows) if r["paper"] == name]
+                    results[(mode, name)] = score(
+                        [ranked[i] for i in idx], [expected[i] for i in idx]
+                    )
             return results
         finally:
             c.close()
@@ -120,12 +129,15 @@ def main() -> None:
     parser.add_argument("--embedder", default="hash", choices=["hash", "fastembed", "gemini"])
     parser.add_argument("--k", type=int, default=5)
     parser.add_argument("--no-media", action="store_true", help="Text chunks only")
+    parser.add_argument("--fastembed-model", default=None)
     args = parser.parse_args()
-    results = run(args.embedder, args.k, media=not args.no_media)
+    results = run(args.embedder, args.k, not args.no_media, args.fastembed_model)
+    name = args.fastembed_model or args.embedder
     media = "off" if args.no_media else "on"
-    print(f"| embedder | media | mode | hit@{args.k} | MRR | n |\n|---|---|---|---|---|---|")
-    for mode, s in results.items():
-        print(f"| {args.embedder} | {media} | {mode} | {s.hit_rate:.3f} | {s.mrr:.3f} | {s.n} |")
+    print(f"| embedder | media | mode | paper | hit@{args.k} | MRR | n |")
+    print("|---|---|---|---|---|---|---|")
+    for (mode, paper), s in results.items():
+        print(f"| {name} | {media} | {mode} | {paper} | {s.hit_rate:.3f} | {s.mrr:.3f} | {s.n} |")
 
 
 if __name__ == "__main__":

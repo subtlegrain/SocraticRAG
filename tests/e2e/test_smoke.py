@@ -93,3 +93,20 @@ def test_figures_tables_equations_are_indexed(media_client: TestClient) -> None:
     # Table cells and figure labels must not leak into plain text chunks.
     text_hits = media_client.get(search, params={"q": "Sequential ops Max path", "k": 20}).json()
     assert all("Sequential ops" not in h["text"] for h in text_hits if h["kind"] == "text")
+
+
+def test_nepali_paper_end_to_end(client: TestClient) -> None:
+    from tests.conftest import FIXTURES
+
+    with (FIXTURES / "nepali_sample.pdf").open("rb") as fh:
+        paper = client.post("/papers", files={"file": ("ne.pdf", fh, "application/pdf")}).json()
+    paper = client.get(f"/papers/{paper['id']}").json()
+    assert paper["status"] == "ready" and paper["language"] == "ne"
+
+    hits = client.get(f"/papers/{paper['id']}/search", params={"q": "स्थानगत सङ्केतन"}).json()
+    assert hits[0]["page"] == 3
+    answer = client.post(
+        f"/papers/{paper['id']}/ask", json={"question": "वर्गमूलले किन भाग गरिन्छ?"}
+    ).json()
+    assert answer["citations"]
+    assert client.get(f"/papers/{paper['id']}/questions").json()
