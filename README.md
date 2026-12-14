@@ -122,7 +122,7 @@ All settings come from environment variables or `.env` (see `.env.example`).
 | `GROQ_API_KEY` | empty | Enables Groq as failover for text calls |
 | `LLM_PROVIDER` | `gemini` | `gemini` or `fake` |
 | `EMBEDDING_PROVIDER` | `gemini` | `gemini`, `fastembed` or `hash` |
-| `GEMINI_MODEL`, `GEMINI_EMBEDDING_MODEL` | `gemini-flash-latest`, `gemini-embedding-001` | Model ids live in config, not code |
+| `GEMINI_MODEL`, `GEMINI_EMBEDDING_MODEL` | `gemini-3.5-flash`, `gemini-embedding-001` | Model ids live in config, not code |
 | `QDRANT_URL` | empty | Qdrant server; empty uses embedded mode under `DATA_DIR` |
 | `RETRIEVAL_MODE` | `hybrid` | `hybrid` or `dense` |
 | `EXTRACT_MEDIA`, `OCR_FALLBACK` | `true` | Figure/table/equation chunks; page-image repair of garbled text |
@@ -147,10 +147,12 @@ uv run python -m evals.run_tutor_eval            # needs GEMINI_API_KEY; --offli
 | + BM25 hybrid (RRF) | bge-small-en-v1.5 | 0.933 | **0.800** |
 | Dense only | multilingual-MiniLM-L12-v2 | 0.867 | 0.500 |
 | + BM25 hybrid (RRF) | multilingual-MiniLM-L12-v2 | 0.933 | 0.800 |
+| Dense only | gemini-embedding-001 | 1.000 | 0.900 |
+| + BM25 hybrid (RRF) | gemini-embedding-001 | **1.000** | **1.000** |
 
 History on the English set: hybrid search raised hit@1 from 0.917 to 1.000 (12 text questions). Adding figure, table and equation chunks raised the lexical baseline from 0.800 to 0.933 but cost one question with bge-small (1.000 to 0.933); they stay on because the tutor teaches with them. BM25 is what makes Nepali work for neural embedders.
 
-**Not yet measured:** Gemini embeddings and vision descriptions, and the tutor eval with a real model (leak rate, early-explanation rate, Socratic rate, grounding, mastery-check rate). These need a `GEMINI_API_KEY`; the harnesses are in place and tested offline.
+With Gemini embeddings (the default), hybrid retrieval ranks the right page first for every question in both languages; Gemini's multilingual embeddings are what lift dense-only Nepali from 0.5 to 0.9. Retrieval evals use placeholder media descriptions (fake LLM), so vision quality is not part of these numbers. `gemini-embedding-2` is not supported yet: it returns one vector per request rather than per text, which the client detects and rejects.
 
 ## Engineering notes
 

@@ -30,9 +30,44 @@ logger = logging.getLogger(__name__)
 EMBED_BATCH = 100  # Gemini batch limit per embed_content request.
 
 
+MAX_RETRY_DELAY_S = 60.0
+
+
+def _retry_delay(exc: genai_errors.APIError) -> float | None:
+    """Server-suggested wait from a 429's `RetryInfo`, in seconds, if present."""
+    details = exc.details if isinstance(exc.details, dict) else {}
+    for item in details.get("error", {}).get("details", []):
+        delay = str(item.get("retryDelay", ""))
+        if delay.endswith("s"):
+            try:
+                return float(delay[:-1])
+            except ValueError:
+                return None
+    return None
+
+
+def _quota_exhausted(exc: BaseException) -> bool:
+    """A 429 that waiting a few seconds cannot fix (daily quota, long retry delay)."""
+    if not isinstance(exc, genai_errors.APIError) or exc.code != 429:
+        return False
+    delay = _retry_delay(exc)
+    return "PerDay" in str(exc.details) or (delay is not None and delay > MAX_RETRY_DELAY_S)
+
+
 def _is_transient(exc: BaseException) -> bool:
     """True for rate limits and server errors worth retrying."""
-    return isinstance(exc, genai_errors.APIError) and (exc.code == 429 or exc.code >= 500)
+    if not isinstance(exc, genai_errors.APIError) or _quota_exhausted(exc):
+        return False
+    return exc.code == 429 or exc.code >= 500
+
+
+def _api_error(exc: genai_errors.APIError, what: str) -> LLMError:
+    """Map an SDK error to `LLMError` with an actionable message."""
+    if _quota_exhausted(exc):
+        delay = _retry_delay(exc)
+        when = f"; retry in about {round(delay / 60)} min" if delay else ""
+        return LLMError(f"Gemini quota exhausted (plan limit reached{when})", status_code=429)
+    return LLMError(f"Gemini {what} failed ({exc.code})")
 
 
 _retry = retry(
@@ -76,7 +111,7 @@ class GeminiClient(_GeminiBase):
 
         Args:
             api_key: Gemini API key (may be empty until first call).
-            model: Model id, e.g. `gemini-flash-latest`.
+            model: Model id, e.g. `gemini-3.5-flash`.
             temperature: Sampling temperature for all calls.
         """
         super().__init__(api_key)
@@ -104,7 +139,7 @@ class GeminiClient(_GeminiBase):
         try:
             response = self._call(_contents(prompt, images), config)
         except genai_errors.APIError as exc:
-            raise LLMError(f"Gemini request failed ({exc.code})") from exc
+            raise _api_error(exc, "request") from exc
         if not response.text:
             raise LLMError("Gemini returned an empty response")
         return str(response.text)
@@ -131,7 +166,7 @@ class GeminiClient(_GeminiBase):
         try:
             response = self._call(_contents(prompt, images), config)
         except genai_errors.APIError as exc:
-            raise LLMError(f"Gemini request failed ({exc.code})") from exc
+            raise _api_error(exc, "request") from exc
         if isinstance(response.parsed, schema):
             return response.parsed
         try:
@@ -177,7 +212,7 @@ class GeminiEmbedder(_GeminiBase):
                 for vec in self._embed(texts[start : start + EMBED_BATCH], task_type)
             ]
         except genai_errors.APIError as exc:
-            raise LLMError(f"Gemini embedding failed ({exc.code})") from exc
+            raise _api_error(exc, "embedding") from exc
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         """Embed passages with `RETRIEVAL_DOCUMENT`."""
