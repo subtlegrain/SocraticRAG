@@ -17,7 +17,7 @@ from fastapi import Request
 
 from socraticrag.deps import AuthError, RateLimitError, Settings
 
-EXEMPT_PATHS = frozenset({"/health", "/ready", "/metrics"})
+EXEMPT_PATHS = frozenset({"/", "/health", "/ready", "/metrics"})
 
 
 class TokenBucket:

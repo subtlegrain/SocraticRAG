@@ -94,6 +94,9 @@ def configure_logging(level: str = "INFO", as_json: bool = False) -> None:
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(level.upper())
+    # Our access log replaces uvicorn's; HTTP client and SDK chatter is debug-only.
+    for noisy in ("uvicorn.access", "httpx", "httpx2", "httpcore", "google_genai"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
 def setup_tracing(app: FastAPI, settings: Settings) -> None:
@@ -147,7 +150,9 @@ def add_request_context(app: FastAPI) -> None:
             method = request.method if request.method in _METHODS else "OTHER"
             HTTP_REQUESTS.labels(method, route, str(status)).inc()
             HTTP_LATENCY.labels(method, route).observe(elapsed)
-            access.info("%s %s %d %.1fms", method, route, status, elapsed * 1000)
+            # Successful reads (e.g. the UI polling ingestion status) are debug-level noise.
+            log_level = logging.DEBUG if method == "GET" and status < 400 else logging.INFO
+            access.log(log_level, "%s %s %d %.1fms", method, route, status, elapsed * 1000)
             request_id_var.reset(token)
 
 
