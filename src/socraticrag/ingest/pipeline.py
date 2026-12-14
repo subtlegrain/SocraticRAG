@@ -7,6 +7,7 @@ Re-running ingestion replaces the paper's chunks and points, so retries are safe
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -22,6 +23,23 @@ from socraticrag.ingest.pdf import parse_pdf
 from socraticrag.retrieval.store import IndexedChunk
 
 logger = logging.getLogger(__name__)
+
+
+class _Timer:
+    """Per-stage wall-clock timings for the ingestion log line."""
+
+    def __init__(self) -> None:
+        self._last = time.perf_counter()
+        self.stages: list[tuple[str, float]] = []
+
+    def mark(self, stage: str) -> None:
+        now = time.perf_counter()
+        self.stages.append((stage, now - self._last))
+        self._last = now
+
+    def __str__(self) -> str:
+        total = sum(t for _, t in self.stages)
+        return f"{total:.1f}s (" + ", ".join(f"{s} {t:.1f}s" for s, t in self.stages) + ")"
 
 
 def embedding_text(title: str | None, chunk: Chunk) -> str:
@@ -113,9 +131,11 @@ def _ingest(c: Container, paper_id: str) -> None:
             raise NotFoundError(f"Paper {paper_id} not found")
         path = Path(paper.file_path)
 
+    timer = _Timer()
     parsed = parse_pdf(path)
+    timer.mark("parse")
     if c.settings.ocr_fallback:
-        parsed = repair_garbled_pages(path, parsed, c.llm)
+        parsed = repair_garbled_pages(path, parsed, c.fast_llm)
     language = detect_language(" ".join(b.text for b in parsed.blocks)[:8000])
     media = MediaResult(items=[], consumed=set())
     if c.settings.extract_media:
@@ -126,7 +146,9 @@ def _ingest(c: Container, paper_id: str) -> None:
             c.settings.assets_dir / paper_id,
             max_equations=c.settings.max_equations,
         )
-        describe(media.items, c.llm, max_calls=c.settings.max_media_descriptions)
+        timer.mark("locate_media")
+        describe(media.items, c.fast_llm, max_calls=c.settings.max_media_descriptions)
+        timer.mark("describe_media")
         parsed = replace(parsed, blocks=[b for b in parsed.blocks if b not in media.consumed])
     text_chunks = chunk_document(parsed, c.settings.chunk_max_chars)
     rows = [
@@ -164,6 +186,7 @@ def _ingest(c: Container, paper_id: str) -> None:
     indexable = [row for row in rows if row.kind != "references"]
     texts = [embedding_text(title, row) for row in indexable]
     vectors = c.embedder.embed_documents(texts)
+    timer.mark("embed")
 
     c.store.delete_paper(paper_id)
     with c.db.session() as session:
@@ -187,4 +210,5 @@ def _ingest(c: Container, paper_id: str) -> None:
             for row, text, vec in zip(indexable, texts, vectors, strict=True)
         ]
     )
-    logger.info("ingested %s: %d chunks", paper_id, len(rows))
+    timer.mark("store")
+    logger.info("ingested %s: %d chunks in %s", paper_id, len(rows), timer)

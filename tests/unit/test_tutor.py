@@ -10,7 +10,7 @@ from socraticrag.db import QuestionLevel
 from socraticrag.deps import Settings
 from socraticrag.llm.fake import FakeLLM
 from socraticrag.tutor.graph import Evaluation, LeakCheck, TutorReply, leaks_answer
-from socraticrag.tutor.questions import ConceptMapOut, ConceptOut, QuestionOut, QuestionSetOut
+from socraticrag.tutor.questions import QuestionOut, StudyConceptOut, StudyPlanOut
 from tests.conftest import upload_sample
 
 REFERENCE = (
@@ -30,15 +30,20 @@ def _ev(verdict: str, misconception: str | None = None) -> Evaluation:
 @pytest.fixture
 def session(client: TestClient) -> dict[str, Any]:
     _llm(client).push(
-        ConceptMapOut(concepts=[ConceptOut(name="Scaling", summary="Why scale scores")]),
-        QuestionSetOut(
-            questions=[
-                QuestionOut(
-                    level=QuestionLevel.UNDERSTANDING,
-                    question="Why are attention scores divided by sqrt(d_k)?",
-                    reference_answer=REFERENCE,
-                    key_points=["variance", "softmax saturation"],
-                    sources=[1],
+        StudyPlanOut(
+            concepts=[
+                StudyConceptOut(
+                    name="Scaling",
+                    summary="Why scale scores",
+                    questions=[
+                        QuestionOut(
+                            level=QuestionLevel.UNDERSTANDING,
+                            question="Why are attention scores divided by sqrt(d_k)?",
+                            reference_answer=REFERENCE,
+                            key_points=["variance", "softmax saturation"],
+                            sources=[1],
+                        )
+                    ],
                 )
             ]
         ),

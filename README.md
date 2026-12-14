@@ -122,7 +122,10 @@ All settings come from environment variables or `.env` (see `.env.example`).
 | `GROQ_API_KEY` | empty | Enables Groq as failover for text calls |
 | `LLM_PROVIDER` | `gemini` | `gemini` or `fake` |
 | `EMBEDDING_PROVIDER` | `gemini` | `gemini`, `fastembed` or `hash` |
-| `GEMINI_MODEL`, `GEMINI_EMBEDDING_MODEL` | `gemini-3.5-flash`, `gemini-embedding-001` | Model ids live in config, not code |
+| `GEMINI_MODEL`, `GEMINI_THINKING_LEVEL` | `gemini-3.5-flash`, `low` | Live tutoring and answers |
+| `GEMINI_FAST_MODEL` | `gemini-3.5-flash-lite` | Background work: figure descriptions, questions, leak checks |
+| `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-001` | Embeddings |
+| `MAX_MEDIA_DESCRIPTIONS`, `MAX_EQUATIONS` | `15`, `25` | Vision calls and equation items per paper |
 | `QDRANT_URL` | empty | Qdrant server; empty uses embedded mode under `DATA_DIR` |
 | `RETRIEVAL_MODE` | `hybrid` | `hybrid` or `dense` |
 | `EXTRACT_MEDIA`, `OCR_FALLBACK` | `true` | Figure/table/equation chunks; page-image repair of garbled text |

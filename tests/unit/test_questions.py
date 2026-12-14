@@ -3,10 +3,11 @@ from fastapi.testclient import TestClient
 from socraticrag.db import QuestionLevel
 from socraticrag.llm.fake import FakeLLM
 from socraticrag.tutor.questions import (
-    ConceptMapOut,
     ConceptOut,
     QuestionOut,
-    QuestionSetOut,
+    StudyConceptOut,
+    StudyPlanOut,
+    clean_question,
     order_concepts,
 )
 from tests.conftest import upload_sample
@@ -44,15 +45,20 @@ def _q(level: QuestionLevel, sources: list[int]) -> QuestionOut:
 def test_generation_drops_ungrounded_and_duplicate_levels(client: TestClient) -> None:
     llm: FakeLLM = client.app.state.container.llm  # type: ignore[attr-defined]
     llm.push(
-        ConceptMapOut(concepts=[_c("Scaled dot-product attention")]),
-        QuestionSetOut(
-            questions=[
-                _q(QuestionLevel.CRITIQUE, [1]),
-                _q(QuestionLevel.RECALL, [99]),  # cites nothing retrieved: dropped
-                _q(QuestionLevel.UNDERSTANDING, [2]),
-                _q(QuestionLevel.UNDERSTANDING, [1]),  # duplicate level: dropped
+        StudyPlanOut(
+            concepts=[
+                StudyConceptOut(
+                    name="Scaled dot-product attention",
+                    summary="s",
+                    questions=[
+                        _q(QuestionLevel.CRITIQUE, [1]),
+                        _q(QuestionLevel.RECALL, [999]),  # cites nothing given: dropped
+                        _q(QuestionLevel.UNDERSTANDING, [2]),
+                        _q(QuestionLevel.UNDERSTANDING, [1]),  # duplicate level: dropped
+                    ],
+                )
             ]
-        ),
+        )
     )
     paper_id = upload_sample(client)
     questions = client.get(f"/papers/{paper_id}/questions").json()
@@ -70,3 +76,23 @@ def test_regenerate_replaces_questions(client: TestClient) -> None:
     assert client.post(f"/papers/{paper_id}/questions:regenerate").status_code == 202
     after = {q["id"] for q in client.get(f"/papers/{paper_id}/questions").json()}
     assert after and before.isdisjoint(after)
+
+
+def test_question_wording_is_cleaned() -> None:
+    assert clean_question("According to the provided sources, what is X?") == "What is X?"
+    assert (
+        clean_question("According to the guidelines in Source 1, what three elements matter?")
+        == "What three elements matter?"
+    )
+    assert clean_question("What does the method in Source 2 assume?") == (
+        "What does the method in the paper assume?"
+    )
+    assert clean_question("Why is scaling needed?") == "Why is scaling needed?"
+
+
+def test_one_model_call_generates_all_questions(client: TestClient) -> None:
+    llm: FakeLLM = client.app.state.container.llm  # type: ignore[attr-defined]
+    upload_sample(client)
+    study_calls = [p for p, system in llm.calls if system and "study material" in system]
+    assert len(study_calls) == 1
+    assert "<source id=" in study_calls[0]

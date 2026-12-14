@@ -24,8 +24,9 @@ class Container:
         settings: App settings.
         db: SQLite database.
         store: Qdrant vector store.
-        llm: Chat model.
+        llm: Chat model for live tutoring and answers.
         embedder: Dense embedder.
+        fast_llm: Faster, cheaper model for background work (descriptions, questions, checks).
     """
 
     settings: Settings
@@ -33,6 +34,7 @@ class Container:
     store: VectorStore
     llm: LLMClient
     embedder: Embedder
+    fast_llm: LLMClient
 
     @classmethod
     def build(cls, settings: Settings) -> Container:
@@ -54,7 +56,13 @@ class Container:
             dim=embedder.dim,
         )
         llm = InstrumentedLLM(build_llm(settings))
-        return cls(settings, Database(settings.database_url), store, llm, embedder)
+        # With the fake provider both roles share one instance so tests script a single queue.
+        fast = (
+            llm
+            if settings.llm_provider == "fake"
+            else InstrumentedLLM(build_llm(settings, fast=True))
+        )
+        return cls(settings, Database(settings.database_url), store, llm, embedder, fast)
 
     def close(self) -> None:
         """Release file locks and connections."""
