@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -109,11 +110,16 @@ class StudentMessage(BaseModel):
 
 
 class MessageOut(BaseModel):
-    """One chat turn."""
+    """One chat turn with optional visuals.
+
+    Attachment types: `figure` (image_url, caption, page), `chart` (Plotly spec),
+    `equation` (latex, steps for KaTeX), `mermaid` (source).
+    """
 
     role: str
     content: str
     kind: str
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class SessionOut(BaseModel):
