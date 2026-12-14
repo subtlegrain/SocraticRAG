@@ -1,0 +1,67 @@
+"""Pydantic request and response models for the HTTP API."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class HealthResponse(BaseModel):
+    """Reply of the health check.
+
+    Attributes:
+        status: Always "ok" when the app is running.
+    """
+
+    status: str
+
+
+class PaperOut(BaseModel):
+    """Public view of a paper."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    filename: str
+    title: str | None
+    language: str | None
+    status: str
+    error: str | None
+    num_pages: int | None
+    created_at: datetime
+
+
+class AskRequest(BaseModel):
+    """A question about one paper."""
+
+    question: str = Field(min_length=3, max_length=2000)
+    top_k: int | None = Field(default=None, ge=1, le=20)
+
+
+class CitationOut(BaseModel):
+    """A cited source."""
+
+    chunk_id: str
+    page: int
+    section: str | None
+    snippet: str
+
+
+class AskResponse(BaseModel):
+    """Grounded answer with citations."""
+
+    answer: str
+    found: bool
+    citations: list[CitationOut]
+
+
+class SearchHitOut(BaseModel):
+    """One retrieval hit (debug and eval endpoint)."""
+
+    chunk_id: str
+    kind: str
+    section: str | None
+    page: int
+    score: float
+    text: str
