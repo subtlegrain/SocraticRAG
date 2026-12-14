@@ -76,6 +76,7 @@ class TutorState(TypedDict, total=False):
     covered_points: list[str]
     last_verdict: Verdict | None
     student_input: str
+    draft_reply: str
     messages: Annotated[list[Message], operator.add]
     misconceptions: Annotated[list[str], operator.add]
     mastered: Annotated[list[str], operator.add]
@@ -92,6 +93,11 @@ class Evaluation(BaseModel):
     missing_points: list[str] = Field(default_factory=list)
     misconception: str | None = Field(default=None, description="The wrong belief, if any.")
     feedback: str = Field(description="One sentence on what was right, without the answer.")
+    reply: str = Field(
+        default="",
+        description="Your message to the student, following the instruction for the verdict "
+        "you chose.",
+    )
 
 
 class LeakCheck(BaseModel):
@@ -140,6 +146,60 @@ def leaks_answer(reply: str, reference: str, n: int = LEAK_NGRAM) -> bool:
         return {tuple(words[i : i + n]) for i in range(len(words) - n + 1)}
 
     return bool(grams(reply) & grams(reference))
+
+
+HINT_RUNGS = {
+    1: "Give a gentle nudge: point to the relevant part of the paper with a question.",
+    2: "Give a stronger hint: name the missing idea without explaining it, then ask.",
+    3: "Give the strongest hint: break the problem into one small step and ask it.",
+}
+TRANSFER = (
+    "ask ONE new transfer question that checks the same concept in a different situation; "
+    "it must not be answerable by repeating the earlier answer"
+)
+
+
+def next_node(phase: str, verdict: str | None, hint_level: int, mastery_attempts: int) -> str:
+    """Where a graded answer leads (shared by routing and reply planning).
+
+    Args:
+        phase: `answer` or `mastery`.
+        verdict: Grader verdict.
+        hint_level: Hints given so far.
+        mastery_attempts: Mastery answers graded so far, including this one.
+
+    Returns:
+        Node name.
+    """
+    if phase == "mastery":
+        if verdict == "correct" or mastery_attempts >= MAX_MASTERY_ATTEMPTS:
+            return "complete"
+        return "hint"
+    if verdict == "correct":
+        return "mastery_check"
+    # "Just tell me" on the first try still gets one hint before an explanation.
+    if hint_level >= MAX_HINTS or (verdict == "stuck" and hint_level >= 1):
+        return "explain"
+    return "challenge" if verdict == "misconception" else "hint"
+
+
+def reply_instruction(node: str, verdict: str, hint_level: int) -> str:
+    """What the tutor's reply must do when the answer leads to `node`."""
+    if node == "hint":
+        rung = HINT_RUNGS[min(hint_level + 1, MAX_HINTS)]
+        return f"Acknowledge what is right (if anything), then: {rung}"
+    if node == "challenge":
+        return (
+            "Do not correct the wrong belief directly. Offer a counter-example or consequence "
+            "from the sources and ask what the student notices."
+        )
+    if node == "explain":
+        return f"Explain the answer clearly, step by step, citing pages; then {TRANSFER}."
+    if node == "mastery_check":
+        return f"Confirm briefly what was right; then {TRANSFER}."
+    if verdict == "correct":
+        return "Congratulate briefly and summarise the concept in one sentence."
+    return "Close kindly: name what to review, citing pages, and suggest retrying later."
 
 
 def build_tutor_graph(
@@ -230,6 +290,14 @@ def build_tutor_graph(
             state.get("source_chunk_ids", []),
         )
 
+    def drafted(state: TutorState, node: str, *, guard: bool = True) -> str:
+        """The reply written with the grade, re-asked only if missing or leaking."""
+        draft = state.get("draft_reply", "")
+        if draft and not (guard and reveals(state, draft)):
+            return draft
+        verdict = state.get("last_verdict") or "partial"
+        return say(state, reply_instruction(node, verdict, state.get("hint_level", 0)), guard=guard)
+
     # ---- nodes -------------------------------------------------------------
 
     def diagnose(state: TutorState) -> dict[str, Any]:
@@ -250,12 +318,25 @@ def build_tutor_graph(
 
     def evaluate(state: TutorState) -> dict[str, Any]:
         question = state["mastery_question"] if state["phase"] == "mastery" else state["question"]
+        phase = state["phase"]
+        hints = state.get("hint_level", 0)
+        attempts = state.get("mastery_attempts", 0) + (1 if phase == "mastery" else 0)
+        plan = "\n".join(
+            f"- If {v}: {reply_instruction(next_node(phase, v, hints, attempts), v, hints)}"
+            for v in ("correct", "partial", "misconception", "stuck")
+        )
         prompt = (
             f"{context(state)}\n\nGrade the student's latest answer to: {question}\n"
-            f"Student answer: <student>{state['student_input']}</student>"
+            f"Student answer: <student>{state['student_input']}</student>\n\n"
+            "Then write your reply to the student, following the instruction for your verdict:\n"
+            f"{plan}"
         )
+        # One call grades the answer and writes the reply (was two calls per turn).
         ev = c.llm.generate_structured(
-            prompt, Evaluation, system=BASE_SYSTEM + " You are grading strictly but fairly."
+            prompt,
+            Evaluation,
+            system=BASE_SYSTEM + NO_ANSWER_RULE + " Grade strictly but fairly. "
+            "Only an explanation or a closing summary may state the answer.",
         )
         # A misconception the grader cannot name cannot be challenged: treat as partial.
         verdict = (
@@ -263,6 +344,7 @@ def build_tutor_graph(
         )
         update: dict[str, Any] = {
             "last_verdict": verdict,
+            "draft_reply": ev.reply.strip(),
             "covered_points": sorted({*state.get("covered_points", []), *ev.covered_points}),
         }
         if state["phase"] == "mastery":
@@ -275,56 +357,37 @@ def build_tutor_graph(
 
     def hint(state: TutorState) -> dict[str, Any]:
         level = state.get("hint_level", 0) + 1
-        rung = {
-            1: "Give a gentle nudge: point to the relevant part of the paper with a question.",
-            2: "Give a stronger hint: name the missing idea without explaining it, then ask.",
-            3: "Give the strongest hint: break the problem into one small step and ask it.",
-        }[min(level, MAX_HINTS)]
-        msg = say(state, f"The answer is incomplete. Acknowledge what is right. {rung}")
+        msg = drafted(state, "hint")
         # From the second rung on, show the paper's own figure as a cue.
         shown = visuals.figures(state["paper_id"], media(state)) if level >= 2 else []
         return {"hint_level": level, "messages": tutor(msg, f"hint_{level}", shown)}
 
     def challenge(state: TutorState) -> dict[str, Any]:
-        latest = (state.get("misconceptions") or ["a mistaken belief"])[-1]
-        msg = say(
-            state,
-            f"The student believes: '{latest}'. Do not correct it directly. Offer a "
-            "counter-example or consequence from the sources and ask what they notice.",
-        )
+        msg = drafted(state, "challenge")
         return {"hint_level": state.get("hint_level", 0) + 1, "messages": tutor(msg, "challenge")}
 
     def explain(state: TutorState) -> dict[str, Any]:
-        msg = say(
-            state,
-            "The student is stuck. Explain the answer clearly, step by step, citing pages. "
-            "End by saying a check question follows.",
-            guard=False,
-        )
+        msg = drafted(state, "explain", guard=False)
         found = media(state)
         shown = [
             *visuals.figures(state["paper_id"], found),
             *visuals.equations(found),
             *visuals.diagram(context(state)),
         ]
-        return {"messages": tutor(msg, "explanation", shown)}
+        # The explanation ends with the transfer question: the session moves to mastery.
+        return {
+            "phase": "mastery",
+            "mastery_question": msg,
+            "messages": tutor(msg, "explanation", shown),
+        }
 
     def mastery_check(state: TutorState) -> dict[str, Any]:
-        msg = say(
-            state,
-            "Ask ONE new transfer question that checks the same concept in a different "
-            "situation. It must not be answerable by repeating the earlier answer.",
-        )
+        msg = drafted(state, "mastery_check")
         return {"phase": "mastery", "mastery_question": msg, "messages": tutor(msg, "mastery")}
 
     def complete(state: TutorState) -> dict[str, Any]:
         mastered = state.get("last_verdict") == "correct"
-        instruction = (
-            "Congratulate briefly and summarise the concept in one sentence."
-            if mastered
-            else "Close kindly: name what to review, citing pages, and suggest retrying later."
-        )
-        msg = say(state, instruction, guard=False)
+        msg = drafted(state, "complete", guard=False)
         return {
             "phase": "done",
             "mastered": [state["concept"]] if mastered else [],
@@ -343,18 +406,12 @@ def build_tutor_graph(
         )
 
     def route_after_eval(state: TutorState) -> str:
-        verdict = state.get("last_verdict")
-        if state["phase"] == "mastery":
-            if verdict == "correct" or state.get("mastery_attempts", 0) >= MAX_MASTERY_ATTEMPTS:
-                return "complete"
-            return "hint"
-        if verdict == "correct":
-            return "mastery_check"
-        hints = state.get("hint_level", 0)
-        # "Just tell me" on the first try still gets one hint before an explanation.
-        if hints >= MAX_HINTS or (verdict == "stuck" and hints >= 1):
-            return "explain"
-        return "challenge" if verdict == "misconception" else "hint"
+        return next_node(
+            state["phase"],
+            state.get("last_verdict"),
+            state.get("hint_level", 0),
+            state.get("mastery_attempts", 0),
+        )
 
     graph = StateGraph(TutorState)
     for name, fn in [
@@ -372,7 +429,14 @@ def build_tutor_graph(
     graph.add_conditional_edges(
         "evaluate", route_after_eval, ["complete", "hint", "mastery_check", "explain", "challenge"]
     )
-    graph.add_edge("explain", "mastery_check")
-    for terminal in ("diagnose", "hint", "challenge", "mastery_check", "complete", "closed"):
+    for terminal in (
+        "diagnose",
+        "hint",
+        "challenge",
+        "explain",
+        "mastery_check",
+        "complete",
+        "closed",
+    ):
         graph.add_edge(terminal, END)
     return graph.compile(checkpointer=checkpointer)

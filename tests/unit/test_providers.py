@@ -167,7 +167,7 @@ def test_daily_quota_is_not_retried_and_says_so() -> None:
     client, models = _gemini(
         [_quota_error("1484s", "GenerateRequestsPerDayPerProjectPerModel-FreeTier")]
     )
-    with pytest.raises(LLMError, match="quota exhausted.*25 min") as info:
+    with pytest.raises(LLMError, match="quota exhausted.*about 25 minutes") as info:
         client.generate("q")
     assert info.value.status_code == 429
     assert len(models.calls) == 1

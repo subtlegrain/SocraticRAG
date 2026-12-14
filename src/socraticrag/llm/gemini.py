@@ -61,11 +61,19 @@ def _is_transient(exc: BaseException) -> bool:
     return exc.code == 429 or exc.code >= 500
 
 
+def _humanise(seconds: float) -> str:
+    """Readable wait: 'about 25 minutes', 'about 23 hours'."""
+    minutes = round(seconds / 60)
+    if minutes < 90:
+        return f"about {max(minutes, 1)} minute{'s' if minutes != 1 else ''}"
+    return f"about {round(minutes / 60)} hours"
+
+
 def _api_error(exc: genai_errors.APIError, what: str) -> LLMError:
     """Map an SDK error to `LLMError` with an actionable message."""
     if _quota_exhausted(exc):
         delay = _retry_delay(exc)
-        when = f"; retry in about {round(delay / 60)} min" if delay else ""
+        when = f"; try again in {_humanise(delay)}" if delay else ""
         return LLMError(f"Gemini quota exhausted (plan limit reached{when})", status_code=429)
     return LLMError(f"Gemini {what} failed ({exc.code})")
 
