@@ -7,14 +7,18 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Query, Request, UploadFile, status
-from fastapi.responses import FileResponse
-from sqlalchemy import select
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from sqlalchemy import select, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from socraticrag.container import Container
 from socraticrag.db import Chunk, Concept, Paper, PaperStatus, Question, QuestionLevel
@@ -22,12 +26,21 @@ from socraticrag.deps import (
     AppError,
     ConflictError,
     NotFoundError,
+    RetrievalError,
     Settings,
     UploadError,
     get_settings,
     register_error_handlers,
 )
 from socraticrag.ingest.pipeline import ingest_paper, recover_interrupted
+from socraticrag.observability import (
+    INGEST_LATENCY,
+    INGESTIONS,
+    ReadinessOut,
+    add_request_context,
+    configure_logging,
+    setup_tracing,
+)
 from socraticrag.retrieval.answer import answer_question
 from socraticrag.retrieval.retriever import Retriever
 from socraticrag.schemas import (
@@ -43,6 +56,7 @@ from socraticrag.schemas import (
     StartSessionRequest,
     StudentMessage,
 )
+from socraticrag.security import Guard
 from socraticrag.tutor.questions import generate_study_material
 from socraticrag.tutor.service import SessionView, TutorService
 
@@ -97,11 +111,15 @@ def _run_ingestion(c: Container, paper_id: str) -> None:
 
     Errors are already recorded on the paper row, so they are logged, not raised.
     """
+    start = time.perf_counter()
     try:
         ingest_paper(c, paper_id)
     except AppError:
+        INGESTIONS.labels("failed").inc()
         logger.info("paper %s marked failed", paper_id)
         return
+    INGESTIONS.labels("ready").inc()
+    INGEST_LATENCY.observe(time.perf_counter() - start)
     _run_question_generation(c, paper_id)
 
 
@@ -136,8 +154,56 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.tutor.close()
             app.state.container.close()
 
-    app = FastAPI(title="SocraticRAG", version="0.1.0", lifespan=lifespan)
+    configure_logging(cfg.log_level, cfg.log_json)
+    app = FastAPI(
+        title="SocraticRAG",
+        version="0.1.0",
+        description="Multilingual, multimodal Socratic tutor over research papers.",
+        lifespan=lifespan,
+        dependencies=[Depends(Guard(cfg))],
+    )
     register_error_handlers(app)
+    add_request_context(app)
+    setup_tracing(app, cfg)
+    if cfg.cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cfg.cors_origins,
+            allow_methods=["GET", "POST", "DELETE"],
+            allow_headers=["Content-Type", "X-API-Key", "X-Request-ID"],
+        )
+
+    @app.get("/ready", response_model=ReadinessOut, tags=["ops"])
+    def ready(c: ContainerDep) -> JSONResponse:
+        """Readiness probe: SQLite and Qdrant answer.
+
+        Returns:
+            200 with per-dependency status, or 503 if any check fails.
+        """
+        checks: dict[str, str] = {}
+        try:
+            with c.db.session() as session:
+                session.execute(text("SELECT 1"))
+            checks["database"] = "ok"
+        except SQLAlchemyError as exc:
+            checks["database"] = f"error: {type(exc).__name__}"
+        try:
+            c.store.ping()
+            checks["vector_store"] = "ok"
+        except RetrievalError as exc:
+            checks["vector_store"] = f"error: {exc.message}"
+        ok = all(v == "ok" for v in checks.values())
+        body = ReadinessOut(status="ok" if ok else "unavailable", checks=checks)
+        return JSONResponse(body.model_dump(), status_code=200 if ok else 503)
+
+    @app.get("/metrics", tags=["ops"], include_in_schema=False)
+    def metrics() -> Response:
+        """Prometheus metrics.
+
+        Returns:
+            Text exposition format.
+        """
+        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     @app.get("/health", response_model=HealthResponse, tags=["ops"])
     async def health() -> HealthResponse:
