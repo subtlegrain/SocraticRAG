@@ -58,8 +58,8 @@ class Settings(BaseSettings):
     groq_api_key: SecretStr = SecretStr("")
     llm_provider: Literal["gemini", "fake"] = "gemini"
     embedding_provider: Literal["gemini", "fastembed", "hash"] = "gemini"
-    gemini_model: str = "gemini-flash-latest"
-    gemini_vision_model: str = "gemini-flash-latest"
+    gemini_model: str = "gemini-3.5-flash"
+    gemini_vision_model: str = "gemini-3.5-flash"
     gemini_embedding_model: str = "gemini-embedding-001"
     groq_model: str = "llama-3.3-70b-versatile"
     fastembed_model: str = "BAAI/bge-small-en-v1.5"

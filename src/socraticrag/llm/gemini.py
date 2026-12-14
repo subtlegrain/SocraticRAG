@@ -76,7 +76,7 @@ class GeminiClient(_GeminiBase):
 
         Args:
             api_key: Gemini API key (may be empty until first call).
-            model: Model id, e.g. `gemini-flash-latest`.
+            model: Model id, e.g. `gemini-3.5-flash`.
             temperature: Sampling temperature for all calls.
         """
         super().__init__(api_key)
