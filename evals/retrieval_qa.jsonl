@@ -1,0 +1,12 @@
+{"id": "q01", "paper": "sample.pdf", "question": "What problem do recurrent models have with learning relationships between far-apart words?", "expected_pages": [1]}
+{"id": "q02", "paper": "sample.pdf", "question": "Why can transformers be trained faster on GPUs than RNNs?", "expected_pages": [1]}
+{"id": "q03", "paper": "sample.pdf", "question": "How are queries, keys and values obtained from token embeddings?", "expected_pages": [2]}
+{"id": "q04", "paper": "sample.pdf", "question": "What is the formula for the attention output?", "expected_pages": [2]}
+{"id": "q05", "paper": "sample.pdf", "question": "What goes wrong with the softmax if the scores are not scaled down?", "expected_pages": [2]}
+{"id": "q06", "paper": "sample.pdf", "question": "How does a decoder stop a token from looking at later tokens?", "expected_pages": [2]}
+{"id": "q07", "paper": "sample.pdf", "question": "What is the benefit of using several attention heads instead of one?", "expected_pages": [3]}
+{"id": "q08", "paper": "sample.pdf", "question": "Why does the model need extra information about token order?", "expected_pages": [3]}
+{"id": "q09", "paper": "sample.pdf", "question": "What are rotary embeddings?", "expected_pages": [3]}
+{"id": "q10", "paper": "sample.pdf", "question": "How does the cost of self-attention grow with input length compared to an RNN?", "expected_pages": [4]}
+{"id": "q11", "paper": "sample.pdf", "question": "Which techniques make attention cheaper for long documents?", "expected_pages": [4]}
+{"id": "q12", "paper": "sample.pdf", "question": "What is the maximum path length between two positions in a convolutional layer?", "expected_pages": [4]}

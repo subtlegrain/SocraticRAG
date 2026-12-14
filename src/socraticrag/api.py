@@ -1,31 +1,105 @@
-"""FastAPI app factory and HTTP routes."""
+"""FastAPI app factory and HTTP routes.
 
-from fastapi import FastAPI
-from pydantic import BaseModel
+Run: `uv run uvicorn socraticrag.api:app --reload`
+"""
 
-from socraticrag.deps import register_error_handlers
+from __future__ import annotations
+
+import hashlib
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Query, Request, UploadFile, status
+from sqlalchemy import select
+
+from socraticrag.container import Container
+from socraticrag.db import Paper, PaperStatus
+from socraticrag.deps import (
+    AppError,
+    ConflictError,
+    NotFoundError,
+    Settings,
+    UploadError,
+    get_settings,
+    register_error_handlers,
+)
+from socraticrag.ingest.pipeline import ingest_paper, recover_interrupted
+from socraticrag.retrieval.answer import answer_question
+from socraticrag.retrieval.retriever import Retriever
+from socraticrag.schemas import (
+    AskRequest,
+    AskResponse,
+    CitationOut,
+    HealthResponse,
+    PaperOut,
+    SearchHitOut,
+)
+
+logger = logging.getLogger(__name__)
+
+PDF_MAGIC = b"%PDF-"
 
 
-class HealthResponse(BaseModel):
-    """Reply of the health check.
-
-    Attributes:
-        status: Always "ok" when the app is running.
-    """
-
-    status: str
+def get_container(request: Request) -> Container:
+    """FastAPI dependency: the app's service container."""
+    container: Container = request.app.state.container
+    return container
 
 
-def create_app() -> FastAPI:
+ContainerDep = Annotated[Container, Depends(get_container)]
+
+
+def retriever_for(c: Container) -> Retriever:
+    """Build a retriever from the container's services and settings."""
+    return Retriever(c.db, c.store, c.embedder, c.settings.retrieval_mode)
+
+
+def _ready_paper(c: Container, paper_id: str) -> Paper:
+    with c.db.session() as session:
+        paper = session.get(Paper, paper_id)
+    if paper is None:
+        raise NotFoundError(f"Paper {paper_id} not found")
+    if paper.status != PaperStatus.READY:
+        raise ConflictError(f"Paper is {paper.status}, not ready")
+    return paper
+
+
+def _run_ingestion(c: Container, paper_id: str) -> None:
+    """Background task: errors are already recorded on the paper row."""
+    try:
+        ingest_paper(c, paper_id)
+    except AppError:
+        logger.info("paper %s marked failed", paper_id)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the FastAPI app with error handlers and routes.
+
+    Args:
+        settings: Overrides the environment settings (used by tests).
 
     Returns:
         A configured FastAPI app.
     """
-    app = FastAPI(title="SocraticRAG")
+    cfg = settings or get_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.container = Container.build(cfg)
+        if recovered := recover_interrupted(app.state.container):
+            logger.warning("marked %d interrupted ingestions as failed", recovered)
+        try:
+            yield
+        finally:
+            app.state.container.close()
+
+    app = FastAPI(title="SocraticRAG", version="0.1.0", lifespan=lifespan)
     register_error_handlers(app)
 
-    @app.get("/health", response_model=HealthResponse)
+    @app.get("/health", response_model=HealthResponse, tags=["ops"])
     async def health() -> HealthResponse:
         """Liveness probe.
 
@@ -33,6 +107,128 @@ def create_app() -> FastAPI:
             `{"status": "ok"}` while the process is serving requests.
         """
         return HealthResponse(status="ok")
+
+    @app.post(
+        "/papers",
+        response_model=PaperOut,
+        status_code=status.HTTP_202_ACCEPTED,
+        tags=["papers"],
+    )
+    def upload_paper(
+        c: ContainerDep,
+        background: BackgroundTasks,
+        file: Annotated[UploadFile, File(description="Research paper PDF")],
+    ) -> Paper:
+        """Store a PDF and start ingestion in the background.
+
+        Uploading the same bytes again returns the existing paper.
+
+        Returns:
+            The paper row (status `pending` until ingestion finishes).
+        """
+        limit = c.settings.max_upload_mb * 1024 * 1024
+        data = file.file.read(limit + 1)
+        if len(data) > limit:
+            raise UploadError(f"File exceeds {c.settings.max_upload_mb} MB", status_code=413)
+        if not data.startswith(PDF_MAGIC):
+            raise UploadError("Only PDF files are accepted", status_code=415)
+        digest = hashlib.sha256(data).hexdigest()
+        with c.db.session() as session:
+            existing = session.scalars(
+                select(Paper).where(Paper.sha256 == digest, Paper.status != PaperStatus.FAILED)
+            ).first()
+            if existing is not None:
+                return existing
+            paper = Paper(filename=file.filename or "upload.pdf", file_path="", sha256=digest)
+            session.add(paper)
+            session.flush()
+            path = c.settings.uploads_dir / f"{paper.id}.pdf"
+            path.write_bytes(data)
+            paper.file_path = str(path)
+        background.add_task(_run_ingestion, c, paper.id)
+        return paper
+
+    @app.get("/papers", response_model=list[PaperOut], tags=["papers"])
+    def list_papers(c: ContainerDep) -> list[Paper]:
+        """List papers, newest first.
+
+        Returns:
+            All papers.
+        """
+        with c.db.session() as session:
+            return list(session.scalars(select(Paper).order_by(Paper.created_at.desc())))
+
+    @app.get("/papers/{paper_id}", response_model=PaperOut, tags=["papers"])
+    def get_paper(c: ContainerDep, paper_id: str) -> Paper:
+        """Fetch one paper (poll this for ingestion status).
+
+        Returns:
+            The paper.
+        """
+        with c.db.session() as session:
+            paper = session.get(Paper, paper_id)
+        if paper is None:
+            raise NotFoundError(f"Paper {paper_id} not found")
+        return paper
+
+    @app.delete("/papers/{paper_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["papers"])
+    def delete_paper(c: ContainerDep, paper_id: str) -> None:
+        """Delete a paper, its chunks, vectors and file."""
+        with c.db.session() as session:
+            paper = session.get(Paper, paper_id)
+            if paper is None:
+                raise NotFoundError(f"Paper {paper_id} not found")
+            file_path = paper.file_path
+            session.delete(paper)
+        c.store.delete_paper(paper_id)
+        if file_path:
+            Path(file_path).unlink(missing_ok=True)
+
+    @app.post("/papers/{paper_id}/ask", response_model=AskResponse, tags=["rag"])
+    def ask(c: ContainerDep, paper_id: str, body: AskRequest) -> AskResponse:
+        """Answer a question from the paper, citing pages.
+
+        Returns:
+            Answer, whether it was found, and citations.
+        """
+        _ready_paper(c, paper_id)
+        result = answer_question(
+            c.llm,
+            retriever_for(c),
+            paper_id,
+            body.question,
+            body.top_k or c.settings.retrieval_top_k,
+        )
+        return AskResponse(
+            answer=result.answer,
+            found=result.found,
+            citations=[CitationOut(**vars(cit)) for cit in result.citations],
+        )
+
+    @app.get("/papers/{paper_id}/search", response_model=list[SearchHitOut], tags=["rag"])
+    def search(
+        c: ContainerDep,
+        paper_id: str,
+        q: Annotated[str, Query(min_length=2, max_length=500)],
+        k: Annotated[int, Query(ge=1, le=50)] = 5,
+    ) -> list[SearchHitOut]:
+        """Raw retrieval results, for debugging and evals.
+
+        Returns:
+            Hits, best first.
+        """
+        _ready_paper(c, paper_id)
+        return [
+            SearchHitOut(
+                chunk_id=h.id,
+                kind=h.kind,
+                section=h.section,
+                page=h.page_start,
+                score=h.score,
+                text=h.text,
+            )
+            for h in retriever_for(c).retrieve(paper_id, q, k)
+        ]
 
     return app
 

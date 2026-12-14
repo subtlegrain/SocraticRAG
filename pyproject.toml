@@ -4,8 +4,20 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.168.0",
+    "google-genai>=3.9.0",
+    "httpx>=0.29.0",
     "pydantic-settings>=2.16.4",
+    "pymupdf>=2.2",
+    "python-multipart>=0.0.34",
+    "qdrant-client>=1.20.1",
+    "sqlalchemy>=2.1.10",
+    "tenacity>=9.1.4",
     "uvicorn>=0.56.0",
+]
+
+[project.optional-dependencies]
+local = [
+    "fastembed>=0.9.1",
 ]
 
 [dependency-groups]
@@ -23,6 +35,10 @@ build-backend = "uv_build"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-markers"
+filterwarnings = [
+    "ignore:builtin type .* has no __module__ attribute:DeprecationWarning",
+    "ignore:Using `httpx` with `starlette.testclient`",
+]
 markers = [
     "smoke: fast end-to-end checks that must pass before merging to main",
 ]
@@ -47,3 +63,7 @@ strict = true
 mypy_path = "src"
 packages = ["socraticrag"]
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["fastembed.*"]
+ignore_missing_imports = true
