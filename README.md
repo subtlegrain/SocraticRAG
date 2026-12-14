@@ -126,6 +126,8 @@ All settings come from environment variables or `.env` (see `.env.example`).
 | `GEMINI_FAST_MODEL` | `gemini-3.5-flash-lite` | Background work: figure descriptions, questions, leak checks |
 | `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-001` | Embeddings |
 | `MAX_MEDIA_DESCRIPTIONS`, `MAX_EQUATIONS` | `15`, `25` | Vision calls and equation items per paper |
+| `LLM_DAILY_LIMIT_PER_MODEL` | `0` (unlimited) | Our own daily cap per model; set `20` on the Gemini free tier |
+| `LLM_CACHE_ENABLED`, `LLM_CACHE_TTL_HOURS` | `true`, `168` | Reuse answers to identical model requests |
 | `QDRANT_URL` | empty | Qdrant server; empty uses embedded mode under `DATA_DIR` |
 | `RETRIEVAL_MODE` | `hybrid` | `hybrid` or `dense` |
 | `EXTRACT_MEDIA`, `OCR_FALLBACK` | `true` | Figure/table/equation chunks; page-image repair of garbled text |
@@ -162,6 +164,7 @@ With Gemini embeddings (the default), hybrid retrieval ranks the right page firs
 - **Provider-neutral core.** Everything depends on two small protocols (`LLMClient`, `Embedder`); providers, fallbacks and instrumentation are decorators chosen from settings. Tests and CI run on deterministic fakes; real-provider tests stub the transport.
 - **One collection per embedder.** Switching embedding models never mixes incompatible vectors.
 - **Errors in one place.** All exceptions and handlers live in `deps.py`; responses are `{"error", "detail"}` with stable status codes, and internals never reach the client.
+- **Usage safeguards.** Every model call passes a response cache, a per-model daily budget kept in SQLite (reserved atomically before the call), and a circuit breaker that stops calling a model once the provider reports its quota exhausted. When a budget is gone the call fails fast or falls back to Groq; `/usage` and the UI show what is left.
 - **Degrade, don't fail.** A vision outage falls back to captions; garbled pages keep their extracted text if transcription fails; question generation failure leaves Q&A working.
 - **Concurrency.** Embedded Qdrant is serialised with a lock; tutor sessions take a per-session lock; SQLite runs in WAL mode.
 - **Security.** Constant-time API-key checks, bounded rate-limit memory, bounded metric labels, path-confined asset serving, fenced untrusted text, Mermaid allow-list, non-root container, gitleaks in pre-commit, `pip-audit` in CI.
