@@ -29,8 +29,10 @@ class Settings(BaseSettings):
         groq_api_key: Optional Groq API key (fallback LLM).
         llm_provider: Which chat model backs generation; `fake` is offline and deterministic.
         embedding_provider: Which embedder backs retrieval; `hash` is offline and deterministic.
-        gemini_model: Gemini model id for text generation.
-        gemini_vision_model: Gemini model id for figure descriptions and page transcription.
+        gemini_model: Gemini model for live tutoring and answers (quality first).
+        gemini_thinking_level: Thinking level for `gemini_model` (`minimal` to `high`).
+        gemini_fast_model: Gemini model for background work: figure descriptions, page
+            transcription, concept maps, questions and answer-leak checks (speed first).
         gemini_embedding_model: Gemini embedding model id.
         groq_model: Groq model id used by the fallback.
         fastembed_model: Local ONNX embedding model id (`fastembed` provider).
@@ -61,7 +63,8 @@ class Settings(BaseSettings):
     llm_provider: Literal["gemini", "fake"] = "gemini"
     embedding_provider: Literal["gemini", "fastembed", "hash"] = "gemini"
     gemini_model: str = "gemini-3.5-flash"
-    gemini_vision_model: str = "gemini-3.5-flash"
+    gemini_thinking_level: str = "low"
+    gemini_fast_model: str = "gemini-3.5-flash-lite"
     gemini_embedding_model: str = "gemini-embedding-001"
     groq_model: str = "llama-3.3-70b-versatile"
     fastembed_model: str = "BAAI/bge-small-en-v1.5"

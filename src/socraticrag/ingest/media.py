@@ -14,8 +14,10 @@ text must not depend on a multimodal model being available.
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -40,6 +42,7 @@ _MATH_FONT = re.compile(r"(cmmi|cmsy|cmex|math|symbol|stix|cour|mono)", re.IGNOR
 _MATH_CHARS = set("=+-*/^_()[]{}<>|∑∏∫√∂∇≈≤≥±×·∞αβγδεθλμσφψω")
 MIN_FIGURE_AREA = 6000.0  # pt^2; smaller drawings are rules, bullets or logos
 RENDER_ZOOM = 2.0
+DESCRIBE_CONCURRENCY = 4
 
 
 @dataclass
@@ -275,34 +278,42 @@ def describe(items: list[MediaItem], llm: LLMClient, max_calls: int = 15) -> Non
     for item in items:
         if id(item) not in budgeted:
             item.description = _fallback(item)
-            continue
-        try:
-            if item.kind == "equation":
-                out = llm.generate_structured(
-                    f"Transcribe this equation to LaTeX and explain it.\n"
-                    f"Extracted text: {item.raw_text}\nContext: {item.context}",
-                    EquationOut,
-                    system=DESCRIBE_SYSTEM,
-                    images=_image(item),
-                )
-                item.latex, item.description = out.latex, out.explanation
-            else:
-                table = "\n".join(" | ".join(r) for r in item.rows)
-                fig = llm.generate_structured(
-                    f"Describe this {item.kind}.\nCaption: {item.caption or 'none'}\n"
-                    f"Text inside: {item.raw_text[:1500]}\n{('Cells:\n' + table) if table else ''}",
-                    FigureOut,
-                    system=DESCRIBE_SYSTEM,
-                    images=_image(item),
-                )
-                item.description = fig.description
-                if fig.key_elements:
-                    item.description += " Elements: " + ", ".join(fig.key_elements) + "."
-        except LLMError as exc:
-            logger.warning(
-                "describe %s p%d failed (%s); using caption", item.kind, item.page, exc.message
+    # Independent calls: run a few at once (bounded, to stay inside per-minute limits).
+    chosen = [item for item in items if id(item) in budgeted]
+    parent = contextvars.copy_context()  # keep the request id in worker-thread logs
+    with ThreadPoolExecutor(max_workers=DESCRIBE_CONCURRENCY) as pool:
+        list(pool.map(lambda item: parent.copy().run(_describe_one, item, llm), chosen))
+
+
+def _describe_one(item: MediaItem, llm: LLMClient) -> None:
+    """Describe one item in place; on model failure fall back to its caption."""
+    try:
+        if item.kind == "equation":
+            out = llm.generate_structured(
+                f"Transcribe this equation to LaTeX and explain it.\n"
+                f"Extracted text: {item.raw_text}\nContext: {item.context}",
+                EquationOut,
+                system=DESCRIBE_SYSTEM,
+                images=_image(item),
             )
-            item.description = item.caption or item.raw_text[:300]
+            item.latex, item.description = out.latex, out.explanation
+        else:
+            table = "\n".join(" | ".join(r) for r in item.rows)
+            fig = llm.generate_structured(
+                f"Describe this {item.kind}.\nCaption: {item.caption or 'none'}\n"
+                f"Text inside: {item.raw_text[:1500]}\n{('Cells:\n' + table) if table else ''}",
+                FigureOut,
+                system=DESCRIBE_SYSTEM,
+                images=_image(item),
+            )
+            item.description = fig.description
+            if fig.key_elements:
+                item.description += " Elements: " + ", ".join(fig.key_elements) + "."
+    except LLMError as exc:
+        logger.warning(
+            "describe %s p%d failed (%s); using caption", item.kind, item.page, exc.message
+        )
+        item.description = item.caption or item.raw_text[:300]
 
 
 def media_text(item: MediaItem) -> str:

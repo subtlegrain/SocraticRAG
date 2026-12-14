@@ -106,18 +106,42 @@ def _contents(prompt: str, images: list[ImagePart] | None) -> list[Any]:
 class GeminiClient(_GeminiBase):
     """`LLMClient` backed by a Gemini model."""
 
-    def __init__(self, api_key: SecretStr, model: str, temperature: float = 0.3) -> None:
+    def __init__(
+        self,
+        api_key: SecretStr,
+        model: str,
+        temperature: float = 0.3,
+        thinking_level: str | None = None,
+    ) -> None:
         """Configure the client.
 
         Args:
             api_key: Gemini API key (may be empty until first call).
             model: Model id, e.g. `gemini-3.5-flash`.
             temperature: Sampling temperature for all calls.
+            thinking_level: `minimal`, `low`, `medium` or `high`; None keeps the model default.
+                Lower levels cut latency sharply for extraction-style tasks.
         """
         super().__init__(api_key)
         self.model = model
         self.temperature = temperature
+        self.thinking_level = thinking_level
         self.name = f"gemini:{model}"
+
+    def _config(self, system: str | None, **extra: Any) -> types.GenerateContentConfig:
+        thinking = (
+            types.ThinkingConfig(thinking_level=types.ThinkingLevel(self.thinking_level.upper()))
+            if self.thinking_level
+            else None
+        )
+        return types.GenerateContentConfig(
+            system_instruction=system,
+            temperature=self.temperature,
+            thinking_config=thinking,
+            # The app never registers tools; skip the SDK's function-calling loop.
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+            **extra,
+        )
 
     @_retry
     def _call(self, contents: list[Any], config: types.GenerateContentConfig) -> Any:
@@ -133,9 +157,7 @@ class GeminiClient(_GeminiBase):
         Raises:
             LLMError: Key missing, provider error, or empty reply.
         """
-        config = types.GenerateContentConfig(
-            system_instruction=system, temperature=self.temperature
-        )
+        config = self._config(system)
         try:
             response = self._call(_contents(prompt, images), config)
         except genai_errors.APIError as exc:
@@ -157,12 +179,7 @@ class GeminiClient(_GeminiBase):
         Raises:
             LLMError: Key missing, provider error, or reply not matching the schema.
         """
-        config = types.GenerateContentConfig(
-            system_instruction=system,
-            temperature=self.temperature,
-            response_mime_type="application/json",
-            response_schema=schema,
-        )
+        config = self._config(system, response_mime_type="application/json", response_schema=schema)
         try:
             response = self._call(_contents(prompt, images), config)
         except genai_errors.APIError as exc:

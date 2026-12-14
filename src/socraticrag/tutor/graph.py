@@ -186,7 +186,7 @@ def build_tutor_graph(
         """Verbatim n-gram check first (free), then an LLM judge for paraphrase/translation."""
         if leaks_answer(reply, state["reference_answer"]):
             return True
-        verdict = c.llm.generate_structured(
+        verdict = c.fast_llm.generate_structured(
             f"Reference answer: {state['reference_answer']}\n"
             f"Key points: {'; '.join(state.get('key_points', []))}\n\n"
             f"Tutor reply:\n<reply>{reply}</reply>",
