@@ -68,3 +68,12 @@ def test_interrupted_ingestion_is_failed_on_startup_and_reuploadable(settings: S
         new_id = upload_sample(client)
         assert new_id != stuck.id
         assert client.get(f"/papers/{new_id}").json()["status"] == "ready"
+
+
+def test_unreachable_qdrant_server_raises_retrieval_error() -> None:
+    import pytest
+
+    from socraticrag.deps import RetrievalError
+
+    with pytest.raises(RetrievalError):
+        VectorStore(url="http://127.0.0.1:1", collection="c", dim=8)

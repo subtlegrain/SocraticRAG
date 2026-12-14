@@ -15,13 +15,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 from qdrant_client import QdrantClient, models
-from qdrant_client.http.exceptions import UnexpectedResponse
+from qdrant_client.http.exceptions import ApiException
 
 from socraticrag.deps import RetrievalError
 from socraticrag.retrieval import sparse
 
-# Errors Qdrant raises: server responses, plus local-mode storage errors.
-_QDRANT_ERRORS = (UnexpectedResponse, ValueError, RuntimeError, OSError)
+# Errors Qdrant raises: every client API error (HTTP status and connection
+# failures in server mode), plus local-mode storage errors.
+_QDRANT_ERRORS = (ApiException, ValueError, RuntimeError, OSError)
 
 DENSE = "dense"
 SPARSE = "sparse"
