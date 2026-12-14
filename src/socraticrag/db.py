@@ -62,10 +62,17 @@ class Paper(Base):
     status: Mapped[str] = mapped_column(String(16), default=PaperStatus.PENDING)
     error: Mapped[str | None] = mapped_column(Text, default=None)
     num_pages: Mapped[int | None] = mapped_column(Integer, default=None)
+    questions_status: Mapped[str] = mapped_column(String(16), default=PaperStatus.PENDING)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     chunks: Mapped[list[Chunk]] = relationship(
         back_populates="paper", cascade="all, delete-orphan", order_by="Chunk.ordinal"
+    )
+    concepts: Mapped[list[Concept]] = relationship(
+        cascade="all, delete-orphan", order_by="Concept.ordinal"
+    )
+    questions: Mapped[list[Question]] = relationship(
+        cascade="all, delete-orphan", order_by="Question.ordinal"
     )
 
 
@@ -85,6 +92,48 @@ class Chunk(Base):
     extra: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
 
     paper: Mapped[Paper] = relationship(back_populates="chunks")
+
+
+class QuestionLevel(StrEnum):
+    """Bloom-style difficulty ladder, easiest first."""
+
+    RECALL = "recall"
+    UNDERSTANDING = "understanding"
+    APPLICATION = "application"
+    CRITIQUE = "critique"
+
+
+class Concept(Base):
+    """A key idea of a paper, with the ideas it depends on."""
+
+    __tablename__ = "concepts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id", ondelete="CASCADE"), index=True)
+    ordinal: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(String(200))
+    summary: Mapped[str] = mapped_column(Text)
+    prerequisites: Mapped[list[str]] = mapped_column(JSON, default=list)
+    pages: Mapped[list[int]] = mapped_column(JSON, default=list)
+
+
+class Question(Base):
+    """A generated study question with a reference answer for grading."""
+
+    __tablename__ = "questions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    paper_id: Mapped[str] = mapped_column(ForeignKey("papers.id", ondelete="CASCADE"), index=True)
+    concept_id: Mapped[str | None] = mapped_column(
+        ForeignKey("concepts.id", ondelete="SET NULL"), default=None
+    )
+    ordinal: Mapped[int] = mapped_column(Integer)
+    level: Mapped[str] = mapped_column(String(16))
+    text: Mapped[str] = mapped_column(Text)
+    reference_answer: Mapped[str] = mapped_column(Text)
+    key_points: Mapped[list[str]] = mapped_column(JSON, default=list)
+    source_chunk_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    pages: Mapped[list[int]] = mapped_column(JSON, default=list)
 
 
 class Database:

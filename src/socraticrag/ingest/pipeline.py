@@ -64,6 +64,11 @@ def recover_interrupted(c: Container) -> int:
             .where(Paper.status.in_([PaperStatus.PENDING, PaperStatus.PROCESSING]))
             .values(status=PaperStatus.FAILED, error="Ingestion interrupted; upload again to retry")
         )
+        session.execute(
+            update(Paper)
+            .where(Paper.questions_status == PaperStatus.PROCESSING)
+            .values(questions_status=PaperStatus.FAILED)
+        )
     return int(getattr(result, "rowcount", 0) or 0)
 
 
