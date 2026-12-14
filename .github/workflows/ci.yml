@@ -59,3 +59,27 @@ jobs:
       - name: Container logs
         if: always()
         run: docker logs api || true
+
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      LLM_PROVIDER: fake
+      EMBEDDING_PROVIDER: hash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start stack (API + Qdrant server + UI)
+        run: docker compose up --build -d --wait --wait-timeout 300 qdrant api ui
+      - name: End-to-end against Qdrant server
+        run: |
+          for i in $(seq 1 60); do curl -fs localhost:8000/ready && break; sleep 2; done
+          id=$(curl -fs -F file=@tests/fixtures/sample.pdf localhost:8000/papers | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
+          for i in $(seq 1 60); do
+            status=$(curl -fs localhost:8000/papers/$id | python3 -c "import sys,json; print(json.load(sys.stdin)['status'])")
+            [ "$status" = ready ] && break; [ "$status" = failed ] && exit 1; sleep 2
+          done
+          curl -fs "localhost:8000/papers/$id/search?q=positional+encoding" | python3 -c "import sys,json; h=json.load(sys.stdin); assert h and h[0]['page']==3, h"
+          curl -fs -o /dev/null localhost:8501
+      - name: Logs
+        if: always()
+        run: docker compose logs --no-color | tail -200
