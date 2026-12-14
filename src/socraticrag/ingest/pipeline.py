@@ -16,6 +16,7 @@ from socraticrag.container import Container
 from socraticrag.db import Chunk, Paper, PaperStatus
 from socraticrag.deps import AppError, NotFoundError
 from socraticrag.ingest.chunking import chunk_document
+from socraticrag.ingest.language import detect_language, repair_garbled_pages
 from socraticrag.ingest.media import MediaResult, describe, extract_media, media_text
 from socraticrag.ingest.pdf import parse_pdf
 from socraticrag.retrieval.store import IndexedChunk
@@ -113,6 +114,9 @@ def _ingest(c: Container, paper_id: str) -> None:
         path = Path(paper.file_path)
 
     parsed = parse_pdf(path)
+    if c.settings.ocr_fallback:
+        parsed = repair_garbled_pages(path, parsed, c.llm)
+    language = detect_language(" ".join(b.text for b in parsed.blocks)[:8000])
     media = MediaResult(items=[], consumed=set())
     if c.settings.extract_media:
         media = extract_media(
@@ -164,6 +168,7 @@ def _ingest(c: Container, paper_id: str) -> None:
             raise NotFoundError(f"Paper {paper_id} was deleted during ingestion")
         paper.title = paper.title or title
         paper.num_pages = parsed.num_pages
+        paper.language = language
     c.store.upsert(
         [
             IndexedChunk(

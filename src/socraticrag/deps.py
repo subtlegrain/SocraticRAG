@@ -42,6 +42,7 @@ class Settings(BaseSettings):
         retrieval_top_k: Chunks returned to the answer and tutor prompts.
         retrieval_mode: `hybrid` (dense + BM25, RRF fused) or `dense` only.
         extract_media: Extract and describe figures, tables and equations.
+        ocr_fallback: Re-read garbled pages (bad Devanagari encoding) from page images.
         log_level: Root log level.
     """
 
@@ -64,6 +65,7 @@ class Settings(BaseSettings):
     retrieval_top_k: int = Field(default=5, ge=1, le=50)
     retrieval_mode: Literal["hybrid", "dense"] = "hybrid"
     extract_media: bool = True
+    ocr_fallback: bool = True
     log_level: str = "INFO"
 
     @property
