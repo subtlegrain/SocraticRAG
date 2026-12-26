@@ -177,7 +177,7 @@ With Gemini embeddings (the default), hybrid retrieval ranks the right page firs
 ```bash
 uv run ruff check . && uv run ruff format --check .
 uv run mypy                      # strict
-uv run pytest -q --cov           # 83 tests, ~6 s, coverage gate 85%
+uv run pytest -q --cov           # 137 tests, coverage gate 85%
 uv run pytest -m smoke           # end-to-end flows
 uvx pre-commit install
 ```
